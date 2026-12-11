@@ -50,7 +50,7 @@ class AppearanceModal(ui.Modal, title="Configurar Aparência do Painel"):
     )
     panel_description = ui.TextInput(
         label="Descrição do Painel",
-        style=ui.TextStyle.paragraph,
+        style=discord.TextStyle.paragraph,
         max_length=1500,
         required=True,
     )
