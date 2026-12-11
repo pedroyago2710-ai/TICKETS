@@ -1,239 +1,241 @@
 import sqlite3
+from typing import Any
 
-DB_NAME = "sistema_tickets.db"
 
-def _garantir_colunas(cursor, tabela: str, colunas_esperadas: dict):
-    cursor.execute(f"PRAGMA table_info({tabela})")
-    colunas_atuais = {row[1] for row in cursor.fetchall()}
-    for col_nome, col_tipo in colunas_esperadas.items():
-        if col_nome not in colunas_atuais:
-            cursor.execute(f"ALTER TABLE {tabela} ADD COLUMN {col_nome} {col_tipo}")
+class Database:
+    def __init__(self, db_path: str = "tickets_eagle.db"):
+        self.db_path = db_path
+        self._init_db()
 
-def init_db():
-    conn = sqlite3.connect(DB_NAME)
-    cursor = conn.cursor()
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self.db_path)
+        conn.row_factory = sqlite3.Row
+        return conn
 
-    cursor.execute("""
-        CREATE TABLE IF NOT EXISTS config (
-            guild_id INTEGER PRIMARY KEY,
-            staff_role_id INTEGER,
-            admin_role_id INTEGER,
-            log_channel_id INTEGER,
-            finance_log_id INTEGER,
-            default_category_id INTEGER,
-            painel_titulo TEXT DEFAULT '🎫 Central de Suporte',
-            painel_desc TEXT DEFAULT 'Precisa de ajuda? Selecione uma opção abaixo para abrir um ticket.',
-            painel_cor TEXT DEFAULT '#1E6BFF',
-            painel_banner TEXT DEFAULT '',
-            painel_thumb TEXT DEFAULT '',
-            comissao_staff REAL DEFAULT 0.0,
-            taxa_fixa_org REAL DEFAULT 0.0
-        )
-    """)
+    def _init_db(self) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS guild_config (
+                    guild_id INTEGER PRIMARY KEY,
+                    panel_title TEXT NOT NULL DEFAULT 'EAGLE ATENDIMENTO',
+                    panel_description TEXT NOT NULL DEFAULT 'Precisa de ajuda? Abra um ticket e nossa equipe estará pronta para atender você!',
+                    accent_color TEXT NOT NULL DEFAULT '#1E6BFF',
+                    banner_url TEXT,
+                    mode TEXT NOT NULL DEFAULT 'channel',
+                    base_id INTEGER,
+                    staff_role_id INTEGER,
+                    log_channel_id INTEGER,
+                    fixed_fee REAL NOT NULL DEFAULT 0.0,
+                    transcript_enabled INTEGER NOT NULL DEFAULT 1,
+                    dm_on_close INTEGER NOT NULL DEFAULT 1
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS categories (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    guild_id INTEGER NOT NULL,
+                    name TEXT NOT NULL,
+                    description TEXT NOT NULL DEFAULT 'Atendimento da organização',
+                    emoji TEXT NOT NULL DEFAULT '🎫',
+                    target_id INTEGER,
+                    enabled INTEGER NOT NULL DEFAULT 1
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS tickets (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    guild_id INTEGER NOT NULL,
+                    channel_id INTEGER NOT NULL UNIQUE,
+                    opener_id INTEGER NOT NULL,
+                    staff_id INTEGER,
+                    category_name TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'open',
+                    rating REAL,
+                    fee_amount REAL NOT NULL DEFAULT 0.0,
+                    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    closed_at TEXT
+                )
+                """
+            )
+            conn.commit()
 
-    _garantir_colunas(cursor, "config", {
-        "staff_role_id": "INTEGER",
-        "admin_role_id": "INTEGER",
-        "log_channel_id": "INTEGER",
-        "finance_log_id": "INTEGER",
-        "default_category_id": "INTEGER",
-        "painel_titulo": "TEXT DEFAULT '🎫 Central de Suporte'",
-        "painel_desc": "TEXT DEFAULT 'Precisa de ajuda? Selecione uma opção abaixo para abrir um ticket.'",
-        "painel_cor": "TEXT DEFAULT '#1E6BFF'",
-        "painel_banner": "TEXT DEFAULT ''",
-        "painel_thumb": "TEXT DEFAULT ''",
-        "comissao_staff": "REAL DEFAULT 0.0",
-        "taxa_fixa_org": "REAL DEFAULT 0.0",
-    })
+    def ensure_guild(self, guild_id: int) -> dict[str, Any]:
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO guild_config (guild_id) VALUES (?)",
+                (guild_id,),
+            )
+            conn.commit()
+            row = conn.execute(
+                "SELECT * FROM guild_config WHERE guild_id = ?",
+                (guild_id,),
+            ).fetchone()
+            return dict(row) if row else {}
 
-    cursor.execute("""
-        CREATE TABLE IF NOT EXISTS categorias (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            guild_id INTEGER,
-            nome TEXT,
-            descricao TEXT,
-            emoji TEXT,
-            discord_cat_id INTEGER,
-            cargo_especifico_id INTEGER,
-            topico_channel_id INTEGER
-        )
-    """)
+    def update_guild_config(self, guild_id: int, **kwargs: Any) -> None:
+        if not kwargs:
+            return
+        self.ensure_guild(guild_id)
+        allowed_cols = {
+            "panel_title",
+            "panel_description",
+            "accent_color",
+            "banner_url",
+            "mode",
+            "base_id",
+            "staff_role_id",
+            "log_channel_id",
+            "fixed_fee",
+            "transcript_enabled",
+            "dm_on_close",
+        }
+        filtered = {k: v for k, v in kwargs.items() if k in allowed_cols}
+        if not filtered:
+            return
 
-    _garantir_colunas(cursor, "categorias", {
-        "guild_id": "INTEGER",
-        "nome": "TEXT",
-        "descricao": "TEXT",
-        "emoji": "TEXT",
-        "discord_cat_id": "INTEGER",
-        "cargo_especifico_id": "INTEGER",
-        "topico_channel_id": "INTEGER",
-    })
+        assignments = ", ".join(f"{col} = ?" for col in filtered)
+        values = list(filtered.values()) + [guild_id]
+        with self._connect() as conn:
+            conn.execute(
+                f"UPDATE guild_config SET {assignments} WHERE guild_id = ?",
+                values,
+            )
+            conn.commit()
 
-    cursor.execute("""
-        CREATE TABLE IF NOT EXISTS tickets (
-            channel_id INTEGER PRIMARY KEY,
-            guild_id INTEGER,
-            user_id INTEGER,
-            staff_id INTEGER,
-            categoria TEXT,
-            status TEXT
-        )
-    """)
+    def add_category(
+        self,
+        guild_id: int,
+        name: str,
+        description: str,
+        emoji: str = "🎫",
+        target_id: int | None = None,
+    ) -> int:
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO categories (guild_id, name, description, emoji, target_id, enabled)
+                VALUES (?, ?, ?, ?, ?, 1)
+                """,
+                (guild_id, name.strip(), description.strip(), emoji.strip() or "🎫", target_id),
+            )
+            conn.commit()
+            return int(cur.lastrowid)
 
-    _garantir_colunas(cursor, "tickets", {
-        "guild_id": "INTEGER",
-        "user_id": "INTEGER",
-        "staff_id": "INTEGER",
-        "categoria": "TEXT",
-        "status": "TEXT",
-    })
+    def get_categories(self, guild_id: int, only_enabled: bool = True) -> list[dict[str, Any]]:
+        query = "SELECT * FROM categories WHERE guild_id = ?"
+        params: list[Any] = [guild_id]
+        if only_enabled:
+            query += " AND enabled = 1"
+        query += " ORDER BY id ASC"
+        with self._connect() as conn:
+            rows = conn.execute(query, params).fetchall()
+            return [dict(r) for r in rows]
 
-    cursor.execute("""
-        CREATE TABLE IF NOT EXISTS financeiro (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            guild_id INTEGER,
-            staff_id INTEGER,
-            ticket_channel INTEGER,
-            valor_bruto REAL DEFAULT 0.0,
-            lucro_casa REAL DEFAULT 0.0,
-            comissao_atendente REAL DEFAULT 0.0,
-            data TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )
-    """)
+    def remove_category(self, guild_id: int, category_id: int) -> bool:
+        with self._connect() as conn:
+            cur = conn.execute(
+                "DELETE FROM categories WHERE guild_id = ? AND id = ?",
+                (guild_id, category_id),
+            )
+            conn.commit()
+            return cur.rowcount > 0
 
-    _garantir_colunas(cursor, "financeiro", {
-        "guild_id": "INTEGER",
-        "staff_id": "INTEGER",
-        "ticket_channel": "INTEGER",
-        "valor_bruto": "REAL DEFAULT 0.0",
-        "lucro_casa": "REAL DEFAULT 0.0",
-        "comissao_atendente": "REAL DEFAULT 0.0",
-        "data": "TIMESTAMP DEFAULT CURRENT_TIMESTAMP",
-    })
+    def create_ticket(
+        self,
+        guild_id: int,
+        channel_id: int,
+        opener_id: int,
+        category_name: str,
+    ) -> int:
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO tickets (guild_id, channel_id, opener_id, category_name, status)
+                VALUES (?, ?, ?, ?, 'open')
+                """,
+                (guild_id, channel_id, opener_id, category_name),
+            )
+            conn.commit()
+            return int(cur.lastrowid)
 
-    cursor.execute("PRAGMA table_info(financeiro)")
-    colunas_fin = {row[1] for row in cursor.fetchall()}
-    if "lucro_liquido" in colunas_fin:
-        cursor.execute("""
-            UPDATE financeiro
-            SET lucro_casa = COALESCE(lucro_casa, lucro_liquido, 0.0)
-            WHERE lucro_casa IS NULL OR lucro_casa = 0.0
-        """)
+    def claim_ticket(self, channel_id: int, staff_id: int) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE tickets
+                SET staff_id = COALESCE(staff_id, ?)
+                WHERE channel_id = ?
+                """,
+                (staff_id, channel_id),
+            )
+            conn.commit()
 
-    conn.commit()
-    conn.close()
+    def close_ticket(self, channel_id: int, fee_amount: float) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM tickets WHERE channel_id = ?",
+                (channel_id,),
+            ).fetchone()
+            if not row:
+                return None
 
-def ensure_guild(guild_id):
-    conn = sqlite3.connect(DB_NAME)
-    cursor = conn.cursor()
-    cursor.execute("INSERT OR IGNORE INTO config (guild_id) VALUES (?)", (guild_id,))
-    conn.commit()
-    conn.close()
+            ticket = dict(row)
+            applied_fee = float(fee_amount) if ticket.get("staff_id") else 0.0
+            conn.execute(
+                """
+                UPDATE tickets
+                SET status = 'closed',
+                    fee_amount = ?,
+                    closed_at = CURRENT_TIMESTAMP
+                WHERE channel_id = ?
+                """,
+                (applied_fee, channel_id),
+            )
+            conn.commit()
+            ticket["status"] = "closed"
+            ticket["fee_amount"] = applied_fee
+            return ticket
 
-def get_config(guild_id):
-    ensure_guild(guild_id)
-    conn = sqlite3.connect(DB_NAME)
-    conn.row_factory = sqlite3.Row
-    cursor = conn.cursor()
-    cursor.execute("SELECT * FROM config WHERE guild_id = ?", (guild_id,))
-    row = cursor.fetchone()
-    conn.close()
-    return dict(row)
+    def get_stats(self, guild_id: int) -> dict[str, Any]:
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT
+                    COUNT(*) AS total,
+                    SUM(CASE WHEN status = 'open' THEN 1 ELSE 0 END) AS abertos,
+                    SUM(CASE WHEN status = 'closed' THEN 1 ELSE 0 END) AS fechados,
+                    SUM(CASE WHEN status = 'archived' THEN 1 ELSE 0 END) AS arquivados,
+                    AVG(rating) AS avg_rating,
+                    COALESCE(SUM(CASE WHEN status = 'closed' THEN fee_amount ELSE 0.0 END), 0.0) AS lucro_org
+                FROM tickets
+                WHERE guild_id = ?
+                """,
+                (guild_id,),
+            ).fetchone()
 
-def update_config(guild_id, **kwargs):
-    ensure_guild(guild_id)
-    conn = sqlite3.connect(DB_NAME)
-    cursor = conn.cursor()
-    for key, value in kwargs.items():
-        cursor.execute(f"UPDATE config SET {key} = ? WHERE guild_id = ?", (value, guild_id))
-    conn.commit()
-    conn.close()
+            if not row:
+                return {
+                    "total": 0,
+                    "abertos": 0,
+                    "fechados": 0,
+                    "arquivados": 0,
+                    "avaliacao_media": "Sem avaliações",
+                    "lucro_org": 0.0,
+                }
 
-def add_categoria(guild_id, nome, descricao, emoji, discord_cat_id=None, cargo_id=None, topico_channel_id=None):
-    conn = sqlite3.connect(DB_NAME)
-    cursor = conn.cursor()
-    cursor.execute("""
-        INSERT INTO categorias (guild_id, nome, descricao, emoji, discord_cat_id, cargo_especifico_id, topico_channel_id)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
-    """, (guild_id, nome, descricao, emoji, discord_cat_id, cargo_id, topico_channel_id))
-    new_id = cursor.lastrowid
-    conn.commit()
-    conn.close()
-    return new_id
-
-def update_categoria_topico(guild_id, cat_id, topico_channel_id):
-    conn = sqlite3.connect(DB_NAME)
-    cursor = conn.cursor()
-    cursor.execute(
-        "UPDATE categorias SET topico_channel_id = ? WHERE guild_id = ? AND id = ?",
-        (topico_channel_id, guild_id, cat_id)
-    )
-    conn.commit()
-    conn.close()
-
-def get_categorias(guild_id):
-    conn = sqlite3.connect(DB_NAME)
-    conn.row_factory = sqlite3.Row
-    cursor = conn.cursor()
-    cursor.execute("SELECT * FROM categorias WHERE guild_id = ?", (guild_id,))
-    rows = [dict(r) for r in cursor.fetchall()]
-    conn.close()
-    return rows
-
-def remove_categoria(guild_id, cat_id):
-    conn = sqlite3.connect(DB_NAME)
-    cursor = conn.cursor()
-    cursor.execute("DELETE FROM categorias WHERE guild_id = ? AND id = ?", (guild_id, cat_id))
-    deleted = cursor.rowcount
-    conn.commit()
-    conn.close()
-    return deleted > 0
-
-def registrar_taxa_ticket_finalizado(guild_id, staff_id, channel_id, taxa_fixa_org):
-    """Registra a taxa fixa da org para um ticket que foi assumido e finalizado."""
-    if not staff_id or not taxa_fixa_org or taxa_fixa_org <= 0:
-        return 0.0
-    valor = round(float(taxa_fixa_org), 2)
-    conn = sqlite3.connect(DB_NAME)
-    cursor = conn.cursor()
-    cursor.execute("""
-        INSERT INTO financeiro (guild_id, staff_id, ticket_channel, valor_bruto, lucro_casa, comissao_atendente)
-        VALUES (?, ?, ?, 0.0, ?, 0.0)
-    """, (guild_id, staff_id, channel_id, valor))
-    conn.commit()
-    conn.close()
-    return valor
-
-def registrar_venda(guild_id, staff_id, channel_id, bruto, lucro_casa, comissao):
-    conn = sqlite3.connect(DB_NAME)
-    cursor = conn.cursor()
-    cursor.execute("""
-        INSERT INTO financeiro (guild_id, staff_id, ticket_channel, valor_bruto, lucro_casa, comissao_atendente)
-        VALUES (?, ?, ?, ?, ?, ?)
-    """, (guild_id, staff_id, channel_id, bruto, lucro_casa, comissao))
-    conn.commit()
-    conn.close()
-
-def get_stats_staff(guild_id, staff_id):
-    conn = sqlite3.connect(DB_NAME)
-    cursor = conn.cursor()
-    cursor.execute("""
-        SELECT COUNT(*), SUM(valor_bruto), SUM(lucro_casa), SUM(comissao_atendente)
-        FROM financeiro WHERE guild_id = ? AND staff_id = ?
-    """, (guild_id, staff_id))
-    res = cursor.fetchone()
-    conn.close()
-    return (res[0] or 0, res[1] or 0.0, res[2] or 0.0, res[3] or 0.0)
-
-def get_ranking(guild_id):
-    conn = sqlite3.connect(DB_NAME)
-    cursor = conn.cursor()
-    cursor.execute("""
-        SELECT staff_id, COUNT(*) as qtd, SUM(valor_bruto) as bruto, SUM(lucro_casa) as lucro_org, SUM(comissao_atendente) as comissao
-        FROM financeiro WHERE guild_id = ?
-        GROUP BY staff_id
-        ORDER BY lucro_org DESC, qtd DESC LIMIT 10
-    """, (guild_id,))
-    rows = cursor.fetchall()
-    conn.close()
-    return rows
+            avg_val = row["avg_rating"]
+            avg_str = f"{avg_val:.1f}/5.0" if avg_val is not None else "Sem avaliações"
+            return {
+                "total": int(row["total"] or 0),
+                "abertos": int(row["abertos"] or 0),
+                "fechados": int(row["fechados"] or 0),
+                "arquivados": int(row["arquivados"] or 0),
+                "avaliacao_media": avg_str,
+                "lucro_org": float(row["lucro_org"] or 0.0),
+            }
+            
