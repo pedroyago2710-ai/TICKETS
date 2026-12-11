@@ -51,6 +51,9 @@ def tem_perm_staff(member: discord.Member, cfg: dict) -> bool:
         return True
     return False
 
+def formatar_numero_ticket(channel_id: int) -> str:
+    return f"#{abs(channel_id) % 10000:04d}"
+
 class BotTickets(commands.Bot):
     def __init__(self):
         intents = discord.Intents.all()
@@ -75,6 +78,35 @@ def montar_embed_cliente(cfg: dict) -> discord.Embed:
     desc = cfg.get("painel_desc") or "Precisa de ajuda? Selecione uma opção abaixo para abrir um ticket."
     cor = parse_cor(cfg.get("painel_cor") or "#1E6BFF")
     embed = discord.Embed(title=titulo, description=desc, color=cor)
+    if cfg.get("painel_thumb"):
+        embed.set_thumbnail(url=cfg["painel_thumb"])
+    if cfg.get("painel_banner"):
+        embed.set_image(url=cfg["painel_banner"])
+    return embed
+
+def montar_embed_ticket_aberto(guild: discord.Guild, cfg: dict, cliente: discord.Member, categoria_nome: str, channel_id: int, staff_id: int | None = None) -> discord.Embed:
+    num_curto = abs(channel_id) % 1000
+    num_resumo = formatar_numero_ticket(channel_id)
+    cor = parse_cor(cfg.get("painel_cor") or "#1E6BFF")
+    staff_txt = f"<@{staff_id}>" if staff_id else "Aguardando atendimento"
+
+    descricao = (
+        f"Olá {cliente.mention}! Descreva seu problema detalhadamente.\n"
+        f"E depois aguarde um dos membros da equipe de suporte lhe atender!\n\n"
+        f"Abriu o ticket em um horário de pico ou madrugada? Pode ser que demore um pouco mais para você ser atendido!\n\n"
+        f"{cliente.mention}\n\n"
+        f"**Resumo do ticket**\n"
+        f"Número: `{num_resumo}`\n"
+        f"Categoria: `{categoria_nome.lower()}`\n"
+        f"Cliente: {cliente.mention}\n"
+        f"Atendente: {staff_txt}"
+    )
+
+    embed = discord.Embed(
+        title=f"🎫 Ticket #{num_curto}",
+        description=descricao,
+        color=cor
+    )
     if cfg.get("painel_thumb"):
         embed.set_thumbnail(url=cfg["painel_thumb"])
     if cfg.get("painel_banner"):
@@ -143,6 +175,7 @@ def montar_embed_tipos(guild: discord.Guild, cfg: dict) -> discord.Embed:
         color=discord.Color.blurple()
     )
 
+# --- MODAIS ---
 class ModalNomePainel(discord.ui.Modal, title="Nome / Título do Painel"):
     nome = discord.ui.TextInput(label="Título exibido no topo do painel", max_length=100, required=True)
 
@@ -217,8 +250,8 @@ class ModalComissao(discord.ui.Modal, title="Porcentagem de Comissão da Staff")
         await interaction.response.edit_message(embed=montar_embed_central(interaction.guild, cfg), view=CentralControleView(interaction.guild.id))
 
 class ModalAddTipo(discord.ui.Modal, title="Adicionar Tipo de Ticket"):
-    nome = discord.ui.TextInput(label="Nome da opção (Ex: Compras / AP)", max_length=80, required=True)
-    descricao = discord.ui.TextInput(label="Descrição curta", placeholder="Ex: Abrir atendimento financeiro", max_length=100, required=False)
+    nome = discord.ui.TextInput(label="Nome da opção (Ex: Suporte)", max_length=80, required=True)
+    descricao = discord.ui.TextInput(label="Descrição curta", placeholder="Ex: Abrir atendimento com a equipe", max_length=100, required=False)
     emoji = discord.ui.TextInput(label="Emoji (Ex: 💰, 🛠️, 🎫)", placeholder="🎫", max_length=10, required=False)
 
     async def on_submit(self, interaction: discord.Interaction):
@@ -247,6 +280,30 @@ class ModalRemoverTipo(discord.ui.Modal, title="Remover Tipo de Ticket"):
         cfg = database.get_config(interaction.guild.id)
         bot.add_view(PainelClienteView(interaction.guild.id))
         await interaction.response.edit_message(embed=montar_embed_tipos(interaction.guild, cfg), view=TiposTicketView(interaction.guild.id))
+
+class ModalRenomearTicket(discord.ui.Modal, title="Renomear Ticket"):
+    novo_nome = discord.ui.TextInput(label="Novo nome do canal", placeholder="ex: suporte-cliente", max_length=90, required=True)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        nome_limpo = self.novo_nome.value.strip().lower().replace(" ", "-")
+        try:
+            await interaction.channel.edit(name=nome_limpo)
+            await interaction.response.send_message(f"✅ Canal renomeado para `{nome_limpo}`.", ephemeral=True)
+        except discord.Forbidden:
+            await interaction.response.send_message("❌ Sem permissão para renomear este canal.", ephemeral=True)
+
+class ModalAdicionarPessoaTicket(discord.ui.Modal, title="Adicionar Pessoa ao Ticket"):
+    user_id_input = discord.ui.TextInput(label="ID do usuário", placeholder="Cole o ID numérico do membro", max_length=25, required=True)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        try:
+            uid = int(self.user_id_input.value.strip())
+            membro = interaction.guild.get_member(uid) or await interaction.guild.fetch_member(uid)
+        except Exception:
+            return await interaction.response.send_message("❌ Membro não encontrado neste servidor.", ephemeral=True)
+
+        await interaction.channel.set_permissions(membro, read_messages=True, send_messages=True, attach_files=True)
+        await interaction.response.send_message(f"✅ {membro.mention} foi adicionado ao ticket.")
 
 class ModalVenda(discord.ui.Modal, title="Registrar Receita e Lucro"):
     valor_bruto = discord.ui.TextInput(label="Valor Total Recebido (Ex: 50.00)", placeholder="50.00", required=True)
@@ -289,6 +346,7 @@ class ModalVenda(discord.ui.Modal, title="Registrar Receita e Lucro"):
                 embed_log.set_footer(text=f"Ticket: {interaction.channel.name}")
                 await chan.send(embed=embed_log)
 
+# --- TELAS SECUNDÁRIAS DA CENTRAL DE CONTROLE ---
 def montar_embed_aparencia(cfg: dict) -> discord.Embed:
     return discord.Embed(
         title="🎨 Aparência do Painel",
@@ -538,50 +596,112 @@ class CriarPainelInicialView(discord.ui.View):
         cfg = database.get_config(interaction.guild.id)
         await interaction.response.edit_message(embed=montar_embed_central(interaction.guild, cfg), view=CentralControleView(interaction.guild.id))
 
+# --- CONTROLES DENTRO DO TICKET (IGUAL AOS PRINTS) ---
+async def gerar_arquivo_transcript(channel: discord.TextChannel) -> discord.File:
+    mensagens = []
+    async for msg in channel.history(limit=500, oldest_first=True):
+        hora = msg.created_at.strftime("%d/%m/%Y %H:%M")
+        mensagens.append(f"[{hora}] {msg.author.name}: {msg.content}")
+    texto = "\n".join(mensagens) or "Sem mensagens."
+    return discord.File(io.BytesIO(texto.encode("utf-8")), filename=f"transcript-{channel.name}.txt")
+
+class SelectAcoesEquipeTicket(discord.ui.Select):
+    def __init__(self):
+        options = [
+            discord.SelectOption(label="Transcript", value="transcript", description="Gerar o histórico deste ticket", emoji="📄"),
+            discord.SelectOption(label="Adicionar pessoa", value="add_pessoa", description="Liberar acesso para outro membro", emoji="➕"),
+            discord.SelectOption(label="Renomear", value="renomear", description="Alterar o nome do canal ou tópico", emoji="✏️"),
+            discord.SelectOption(label="Respostas rápidas", value="respostas_rapidas", description="Enviar uma resposta cadastrada", emoji="📋"),
+            discord.SelectOption(label="Painel avançado", value="painel_avancado", description="Registrar lucro, prioridade e outras ações", emoji="🛡️"),
+        ]
+        super().__init__(
+            placeholder="Ações da equipe...",
+            min_values=1,
+            max_values=1,
+            options=options,
+            custom_id="acoes_equipe_ticket",
+            row=0
+        )
+
+    async def callback(self, interaction: discord.Interaction):
+        cfg = database.get_config(interaction.guild.id)
+        if not tem_perm_staff(interaction.user, cfg):
+            return await interaction.response.send_message("❌ Apenas a equipe pode usar Ações da equipe.", ephemeral=True)
+
+        escolha = self.values[0]
+        if escolha == "transcript":
+            arquivo = await gerar_arquivo_transcript(interaction.channel)
+            await interaction.response.send_message("📄 Histórico gerado:", file=arquivo, ephemeral=True)
+        elif escolha == "add_pessoa":
+            await interaction.response.send_modal(ModalAdicionarPessoaTicket())
+        elif escolha == "renomear":
+            await interaction.response.send_modal(ModalRenomearTicket())
+        elif escolha == "respostas_rapidas":
+            await interaction.response.send_message(
+                "📋 **Respostas rápidas:**\n"
+                "• *Por favor, envie o comprovante ou prints do ocorrido aqui no canal.*\n"
+                "• *Seu atendimento foi iniciado. Como posso ajudar hoje?*",
+                ephemeral=True
+            )
+        elif escolha == "painel_avancado":
+            await interaction.response.send_modal(ModalVenda())
+
+class SelectAcoesUsuarioTicket(discord.ui.Select):
+    def __init__(self):
+        options = [
+            discord.SelectOption(label="Informações do ticket", value="info_ticket", description="Ver categoria, status e atendente", emoji="ℹ️"),
+            discord.SelectOption(label="Atualizar painel", value="atualizar_painel", description="Recarregar o estado atual do ticket", emoji="🔄"),
+        ]
+        super().__init__(
+            placeholder="Ações do usuário...",
+            min_values=1,
+            max_values=1,
+            options=options,
+            custom_id="acoes_usuario_ticket",
+            row=1
+        )
+
+    async def callback(self, interaction: discord.Interaction):
+        escolha = self.values[0]
+        conn = sqlite3.connect(database.DB_NAME)
+        cursor = conn.cursor()
+        cursor.execute("SELECT user_id, staff_id, categoria, status FROM tickets WHERE channel_id = ?", (interaction.channel.id,))
+        row = cursor.fetchone()
+        conn.close()
+
+        cliente_id = row[0] if row else interaction.user.id
+        staff_id = row[1] if (row and row[1]) else None
+        categoria_nome = row[2] if (row and row[2]) else "suporte"
+        status_txt = row[3] if (row and row[3]) else "aberto"
+
+        if escolha == "info_ticket":
+            embed = discord.Embed(title="ℹ️ Informações do ticket", color=discord.Color.blurple())
+            embed.add_field(name="Número", value=f"`{formatar_numero_ticket(interaction.channel.id)}`", inline=True)
+            embed.add_field(name="Categoria", value=f"`{categoria_nome}`", inline=True)
+            embed.add_field(name="Status", value=f"`{status_txt}`", inline=True)
+            embed.add_field(name="Cliente", value=f"<@{cliente_id}>", inline=True)
+            embed.add_field(name="Atendente", value=f"<@{staff_id}>" if staff_id else "Aguardando", inline=True)
+            await interaction.response.send_message(embed=embed, ephemeral=True)
+        elif escolha == "atualizar_painel":
+            cfg = database.get_config(interaction.guild.id)
+            cliente = interaction.guild.get_member(cliente_id) or interaction.user
+            novo_embed = montar_embed_ticket_aberto(
+                interaction.guild, cfg, cliente, categoria_nome, interaction.channel.id, staff_id
+            )
+            await interaction.message.edit(embed=novo_embed, view=ControlesTicketView())
+            await interaction.response.send_message("🔄 Painel atualizado.", ephemeral=True)
+
 class ControlesTicketView(discord.ui.View):
     def __init__(self):
         super().__init__(timeout=None)
+        self.add_item(SelectAcoesEquipeTicket())
+        self.add_item(SelectAcoesUsuarioTicket())
 
-    @discord.ui.button(label="Assumir", style=discord.ButtonStyle.primary, custom_id="assumir_ticket", emoji="🙋‍♂️")
-    async def assumir(self, interaction: discord.Interaction, button: discord.ui.Button):
-        cfg = database.get_config(interaction.guild.id)
-        if not tem_perm_staff(interaction.user, cfg):
-            return await interaction.response.send_message("❌ Apenas a Staff pode assumir tickets!", ephemeral=True)
-
-        conn = sqlite3.connect(database.DB_NAME)
-        cursor = conn.cursor()
-        cursor.execute("UPDATE tickets SET staff_id = ? WHERE channel_id = ?", (interaction.user.id, interaction.channel.id))
-        conn.commit()
-        conn.close()
-
-        await interaction.channel.edit(topic=f"Atendido por: {interaction.user.name} ({interaction.user.id})")
-        await interaction.response.send_message(f"✅ {interaction.user.mention} assumiu este ticket!")
-
-    @discord.ui.button(label="Registrar Lucro", style=discord.ButtonStyle.success, custom_id="registrar_lucro", emoji="💸")
-    async def lucro(self, interaction: discord.Interaction, button: discord.ui.Button):
-        cfg = database.get_config(interaction.guild.id)
-        if not tem_perm_staff(interaction.user, cfg):
-            return await interaction.response.send_message("❌ Apenas a Staff pode registrar valores!", ephemeral=True)
-        await interaction.response.send_modal(ModalVenda())
-
-    @discord.ui.button(label="Add Membro", style=discord.ButtonStyle.secondary, custom_id="add_membro_ticket", emoji="➕")
-    async def add_membro(self, interaction: discord.Interaction, button: discord.ui.Button):
-        cfg = database.get_config(interaction.guild.id)
-        if not tem_perm_staff(interaction.user, cfg):
-            return await interaction.response.send_message("❌ Apenas a Staff pode adicionar membros!", ephemeral=True)
-        await interaction.response.send_message("Use `/add_usuario @membro` para puxar alguém para este ticket.", ephemeral=True)
-
-    @discord.ui.button(label="Fechar Ticket", style=discord.ButtonStyle.danger, custom_id="fechar_ticket", emoji="🔒")
+    @discord.ui.button(label="Fechar", style=discord.ButtonStyle.danger, custom_id="fechar_ticket", emoji="🔒", row=2)
     async def fechar(self, interaction: discord.Interaction, button: discord.ui.Button):
         await interaction.response.send_message("⏳ Gerando transcript e encerrando em 5 segundos...")
 
-        mensagens = []
-        async for msg in interaction.channel.history(limit=500, oldest_first=True):
-            hora = msg.created_at.strftime("%d/%m/%Y %H:%M")
-            mensagens.append(f"[{hora}] {msg.author.name}: {msg.content}")
-
-        transcript_texto = "\n".join(mensagens) or "Sem mensagens."
-        arquivo = discord.File(io.BytesIO(transcript_texto.encode("utf-8")), filename=f"transcript-{interaction.channel.name}.txt")
+        arquivo = await gerar_arquivo_transcript(interaction.channel)
 
         conn = sqlite3.connect(database.DB_NAME)
         cursor = conn.cursor()
@@ -607,6 +727,36 @@ class ControlesTicketView(discord.ui.View):
         await discord.utils.sleep_until(discord.utils.utcnow() + datetime.timedelta(seconds=5))
         await interaction.channel.delete()
 
+    @discord.ui.button(label="Assumir", style=discord.ButtonStyle.success, custom_id="assumir_ticket", emoji="🙋‍♂️", row=2)
+    async def assumir(self, interaction: discord.Interaction, button: discord.ui.Button):
+        cfg = database.get_config(interaction.guild.id)
+        if not tem_perm_staff(interaction.user, cfg):
+            return await interaction.response.send_message("❌ Apenas a Staff pode assumir tickets!", ephemeral=True)
+
+        conn = sqlite3.connect(database.DB_NAME)
+        cursor = conn.cursor()
+        cursor.execute("UPDATE tickets SET staff_id = ? WHERE channel_id = ?", (interaction.user.id, interaction.channel.id))
+        cursor.execute("SELECT user_id, categoria FROM tickets WHERE channel_id = ?", (interaction.channel.id,))
+        t_data = cursor.fetchone()
+        conn.commit()
+        conn.close()
+
+        cliente_id = t_data[0] if t_data else interaction.user.id
+        categoria_nome = t_data[1] if (t_data and t_data[1]) else "suporte"
+        cliente = interaction.guild.get_member(cliente_id) or interaction.user
+
+        await interaction.channel.edit(topic=f"Atendido por: {interaction.user.name} ({interaction.user.id})")
+        novo_embed = montar_embed_ticket_aberto(
+            interaction.guild, cfg, cliente, categoria_nome, interaction.channel.id, interaction.user.id
+        )
+        await interaction.message.edit(embed=novo_embed, view=ControlesTicketView())
+        await interaction.response.send_message(f"✅ {interaction.user.mention} assumiu este ticket!")
+
+    @discord.ui.button(label="Sair", style=discord.ButtonStyle.secondary, custom_id="sair_ticket", emoji="🚪", row=2)
+    async def sair(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.channel.set_permissions(interaction.user, read_messages=False, send_messages=False)
+        await interaction.response.send_message("🚪 Você saiu deste ticket.", ephemeral=True)
+
 class SelectCategoriaCliente(discord.ui.Select):
     def __init__(self, guild_id: int):
         cats = database.get_categorias(guild_id)
@@ -630,7 +780,7 @@ class SelectCategoriaCliente(discord.ui.Select):
         escolha = self.values[0]
         cfg = database.get_config(interaction.guild.id)
 
-        cat_nome = "Suporte Geral"
+        cat_nome = "Suporte"
         discord_cat_id = cfg.get("default_category_id")
         cargo_especifico_id = None
 
@@ -677,18 +827,16 @@ class SelectCategoriaCliente(discord.ui.Select):
         conn.commit()
         conn.close()
 
-        mencoes = [interaction.user.mention]
+        mencoes = []
         if extra_role:
             mencoes.append(extra_role.mention)
         elif staff_role:
             mencoes.append(staff_role.mention)
 
-        embed = discord.Embed(
-            title=f"🎫 {cat_nome}",
-            description=f"Olá {interaction.user.mention}, descreva o que você precisa e aguarde nossa equipe.",
-            color=parse_cor(cfg.get("painel_cor") or "#1E6BFF")
+        embed_ticket = montar_embed_ticket_aberto(
+            interaction.guild, cfg, interaction.user, cat_nome, canal.id, None
         )
-        await canal.send(content=" ".join(mencoes), embed=embed, view=ControlesTicketView())
+        await canal.send(content=" ".join(mencoes) if mencoes else None, embed=embed_ticket, view=ControlesTicketView())
         await interaction.response.send_message(f"✅ Ticket criado: {canal.mention}", ephemeral=True)
 
 class PainelClienteView(discord.ui.View):
