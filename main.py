@@ -12,7 +12,7 @@ web_app = Flask(__name__)
 
 @web_app.route("/")
 def home() -> tuple[str, int]:
-    return "Eagle Ticket Bot online!", 200
+    return "Eagle Ticket Bot V2 online!", 200
 
 
 def run_flask() -> None:
