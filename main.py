@@ -90,6 +90,7 @@ def montar_embed_ticket_aberto(guild: discord.Guild, cfg: dict, cliente: discord
     num_resumo = formatar_numero_ticket(channel_id)
     cor = parse_cor(cfg.get("painel_cor") or "#1E6BFF")
 
+    linha_atendente = f"\nAtendente: <@{staff_id}>" if staff_id else ""
     descricao = (
         f"Olá {cliente.mention}! Descreva seu problema detalhadamente.\n"
         f"E depois aguarde um dos membros da equipe de suporte lhe atender!\n\n"
@@ -98,7 +99,7 @@ def montar_embed_ticket_aberto(guild: discord.Guild, cfg: dict, cliente: discord
         f"**Resumo do ticket**\n"
         f"Número: `{num_resumo}`\n"
         f"Categoria: `{categoria_nome.lower()}`\n"
-        f"Cliente: {cliente.mention}"
+        f"Cliente: {cliente.mention}{linha_atendente}"
     )
 
     embed = discord.Embed(
@@ -118,27 +119,26 @@ def montar_embed_central(guild: discord.Guild, cfg: dict) -> discord.Embed:
     log_chan = guild.get_channel(cfg["log_channel_id"]) if cfg.get("log_channel_id") else None
     fin_chan = guild.get_channel(cfg["finance_log_id"]) if cfg.get("finance_log_id") else None
     cat_padrao = guild.get_channel(cfg["default_category_id"]) if cfg.get("default_category_id") else None
-    comissao = cfg.get("comissao_staff", 0.0) or 0.0
+    taxa_org = cfg.get("taxa_fixa_org", 0.0) or 0.0
     topicos_ativos = sum(1 for c in cats if c.get("topico_channel_id"))
 
     nome_painel = cfg.get("painel_titulo") or "Central de Suporte"
     embed = discord.Embed(
-        title=f"🎛️ Central de Controle: {nome_painel}",
+        title=f"🎛️ Central de Controle • {nome_painel}",
         description=(
-            "✨ *Painel de gerenciamento completo para seu atendimento.*\n\n"
-            "**Estado do Ambiente:**\n"
-            f"• **Status:** ✅ Ativo\n"
+            "✨ *Gerenciamento visual do sistema de atendimento.*\n\n"
+            "• **Status:** ✅ Ativo\n"
             f"• **Cor:** `{nome_cor_atual(cfg.get('painel_cor'))}`\n"
-            f"• **Categorias Habilitadas:** `{len(cats)}` ativas (`{topicos_ativos}` em Modo Tópico)\n"
-            f"• **Cargo Staff:** {staff_role.mention if staff_role else '`Não configurado`'}\n"
-            f"• **Logs Tickets:** {log_chan.mention if log_chan else '`Não configurado`'}\n"
-            f"• **Logs Financeiro:** {fin_chan.mention if fin_chan else '`Mesmo dos logs`'}\n"
+            f"• **Categorias:** `{len(cats)}` ativas (`{topicos_ativos}` em Modo Tópico)\n"
+            f"• **Staff:** {staff_role.mention if staff_role else '`Não configurado`'}\n"
+            f"• **Logs:** {log_chan.mention if log_chan else '`Não configurado`'} • **Financeiro:** {fin_chan.mention if fin_chan else '`Mesmo dos logs`'}\n"
             f"• **Categoria Padrão:** `{cat_padrao.name if cat_padrao else 'Sem categoria'}`\n"
-            f"• **Comissão Staff:** `{comissao:.1f}%`\n\n"
-            "Selecione uma opção abaixo para configurar este painel."
+            f"• **Taxa Fixa Org:** `R$ {taxa_org:.2f}` / ticket assumido"
         ),
         color=parse_cor(cfg.get("painel_cor") or "#1E6BFF")
     )
+    if cfg.get("painel_thumb"):
+        embed.set_thumbnail(url=cfg["painel_thumb"])
     return embed
 
 def montar_embed_logs(guild: discord.Guild, cfg: dict) -> discord.Embed:
@@ -147,12 +147,9 @@ def montar_embed_logs(guild: discord.Guild, cfg: dict) -> discord.Embed:
     return discord.Embed(
         title="✉️ Configuração de Logs",
         description=(
-            "Defina os canais de registro de tickets e faturamento (sem feedback público).\n\n"
-            f"**1. 📩 Logs Gerais de Tickets**\n"
-            f"• **Destino:** {log_chan.mention if log_chan else 'Não configurado'}\n"
-            f"*Registra: Abertura, Fechamento, Transcript e Receita do Ticket.*\n\n"
-            f"**2. 💰 Logs Financeiros (Opcional)**\n"
-            f"• **Destino:** {fin_chan.mention if fin_chan else 'Usa o canal de Logs Gerais'}"
+            "Defina os canais de registro de tickets e taxa da org.\n\n"
+            f"• **Logs Gerais:** {log_chan.mention if log_chan else '`Não configurado`'}\n"
+            f"• **Logs Financeiros:** {fin_chan.mention if fin_chan else '`Usa o canal de Logs Gerais`'}"
         ),
         color=discord.Color.blurple()
     )
@@ -177,9 +174,8 @@ def montar_embed_tipos(guild: discord.Guild, cfg: dict) -> discord.Embed:
     return discord.Embed(
         title="📁 Tipos de Ticket & Modo Tópico",
         description=(
-            f"✨ *Gerenciando opções do menu dropdown*\n\n"
             f"**Total:** `{len(cats)}` tipos\n"
-            f"*Para usar **Modo Tópico** em uma categoria: selecione o **ID** na lista abaixo e escolha o **canal configurado** onde os tópicos serão criados.*\n\n"
+            f"*Selecione o tipo no 1º menu e o canal de tópicos no 2º menu.*\n\n"
             f"{lista_txt}"
         ),
         color=discord.Color.blurple()
@@ -235,27 +231,27 @@ class ModalAparenciaTextos(discord.ui.Modal, title="Descrição e Imagens do Pai
         cfg = database.get_config(interaction.guild.id)
         await interaction.response.edit_message(embed=montar_embed_aparencia(cfg), view=AparenciaView(interaction.guild.id))
 
-class ModalComissao(discord.ui.Modal, title="Porcentagem de Comissão da Staff"):
-    porcentagem = discord.ui.TextInput(
-        label="Comissão do atendente sobre o lucro (0 a 100)",
-        placeholder="Ex: 20 (para 20%) ou 0",
-        max_length=6,
+class ModalTaxaFixaOrg(discord.ui.Modal, title="Taxa Fixa da Org por Ticket"):
+    valor_taxa = discord.ui.TextInput(
+        label="Taxa fixa da org (R$) por ticket assumido e fechado",
+        placeholder="Ex: 5.00 ou 10.50 (0 desativa)",
+        max_length=10,
         required=True
     )
 
     def __init__(self, cfg: dict):
         super().__init__()
-        self.porcentagem.default = str(cfg.get("comissao_staff", 0.0) or 0.0)
+        self.valor_taxa.default = f"{float(cfg.get('taxa_fixa_org', 0.0) or 0.0):.2f}"
 
     async def on_submit(self, interaction: discord.Interaction):
         try:
-            pct = float(self.porcentagem.value.replace(",", "."))
-            if pct < 0 or pct > 100:
+            taxa = float(self.valor_taxa.value.replace(",", "."))
+            if taxa < 0:
                 raise ValueError()
         except ValueError:
-            return await interaction.response.send_message("❌ Digite um número entre 0 e 100 (ex: 15 ou 20.5).", ephemeral=True)
+            return await interaction.response.send_message("❌ Digite um valor válido maior ou igual a 0 (ex: 5.00).", ephemeral=True)
 
-        database.update_config(interaction.guild.id, comissao_staff=pct)
+        database.update_config(interaction.guild.id, taxa_fixa_org=round(taxa, 2))
         cfg = database.get_config(interaction.guild.id)
         await interaction.response.edit_message(embed=montar_embed_central(interaction.guild, cfg), view=CentralControleView(interaction.guild.id))
 
@@ -319,20 +315,17 @@ class ModalAdicionarPessoaTicket(discord.ui.Modal, title="Adicionar Pessoa ao Ti
             await interaction.channel.set_permissions(membro, read_messages=True, send_messages=True, attach_files=True)
         await interaction.response.send_message(f"✅ {membro.mention} foi adicionado ao ticket.")
 
-class ModalVenda(discord.ui.Modal, title="Registrar Receita e Lucro"):
-    valor_bruto = discord.ui.TextInput(label="Valor Total Recebido (Ex: 50.00)", placeholder="50.00", required=True)
-    lucro_liquido = discord.ui.TextInput(label="Lucro Líquido da Casa (Ex: 15.00)", placeholder="15.00", required=True)
+class ModalVenda(discord.ui.Modal, title="Registrar Lançamento Manual"):
+    lucro_org_input = discord.ui.TextInput(label="Valor da Org / Taxa (Ex: 5.00)", placeholder="5.00", required=True)
+    observacao_input = discord.ui.TextInput(label="Observação (Ex: Ticket extra)", placeholder="Opcional", max_length=120, required=False)
 
     async def on_submit(self, interaction: discord.Interaction):
         try:
-            bruto = float(self.valor_bruto.value.replace(",", "."))
-            lucro_casa = float(self.lucro_liquido.value.replace(",", "."))
+            valor_org = float(self.lucro_org_input.value.replace(",", "."))
+            if valor_org < 0:
+                raise ValueError()
         except ValueError:
-            return await interaction.response.send_message("❌ Digite apenas números válidos (ex: 25.50).", ephemeral=True)
-
-        cfg = database.get_config(interaction.guild.id)
-        pct_comissao = cfg.get("comissao_staff", 0.0) or 0.0
-        comissao = round(lucro_casa * (pct_comissao / 100.0), 2) if pct_comissao > 0 else 0.0
+            return await interaction.response.send_message("❌ Digite um valor válido (ex: 5.00).", ephemeral=True)
 
         conn = sqlite3.connect(database.DB_NAME)
         cursor = conn.cursor()
@@ -341,17 +334,17 @@ class ModalVenda(discord.ui.Modal, title="Registrar Receita e Lucro"):
         conn.close()
 
         staff_id = res[0] if (res and res[0]) else interaction.user.id
-        database.registrar_venda(interaction.guild.id, staff_id, interaction.channel.id, bruto, lucro_casa, comissao)
+        database.registrar_venda(interaction.guild.id, staff_id, interaction.channel.id, 0.0, round(valor_org, 2), 0.0)
 
-        embed = discord.Embed(title="💰 Receita & Lucro Registrados!", color=discord.Color.green())
+        embed = discord.Embed(title="💰 Lançamento da Org Registrado!", color=discord.Color.green())
         embed.add_field(name="Atendente", value=f"<@{staff_id}>", inline=True)
-        embed.add_field(name="Receita Bruta", value=f"R$ {bruto:.2f}", inline=True)
-        embed.add_field(name="Lucro da Casa", value=f"R$ {lucro_casa:.2f}", inline=True)
-        if comissao > 0:
-            embed.add_field(name=f"Comissão Staff ({pct_comissao}%)", value=f"R$ {comissao:.2f}", inline=True)
+        embed.add_field(name="Valor da Org", value=f"R$ {valor_org:.2f}", inline=True)
+        if self.observacao_input.value.strip():
+            embed.add_field(name="Observação", value=self.observacao_input.value.strip(), inline=False)
 
         await interaction.response.send_message(embed=embed)
 
+        cfg = database.get_config(interaction.guild.id)
         destino_fin = cfg.get("finance_log_id") or cfg.get("log_channel_id")
         if destino_fin:
             chan = interaction.guild.get_channel(destino_fin)
@@ -365,11 +358,10 @@ def montar_embed_aparencia(cfg: dict) -> discord.Embed:
     return discord.Embed(
         title="🎨 Aparência do Painel",
         description=(
-            f"**Cor Atual:** `{nome_cor_atual(cfg.get('painel_cor'))}`\n"
-            f"**Título:** {cfg.get('painel_titulo') or '🎫 Central de Suporte'}\n"
-            f"**Logo (Thumb):** {'Configurada ✅' if cfg.get('painel_thumb') else 'Não definida'}\n"
-            f"**Banner:** {'Configurado ✅' if cfg.get('painel_banner') else 'Não definido'}\n\n"
-            "Clique na lista abaixo para escolher uma cor pronta sem digitar código, ou use **Editar Textos & Imagens**."
+            f"• **Cor:** `{nome_cor_atual(cfg.get('painel_cor'))}`\n"
+            f"• **Título:** {cfg.get('painel_titulo') or '🎫 Central de Suporte'}\n"
+            f"• **Logo:** {'Configurada ✅' if cfg.get('painel_thumb') else 'Não definida'}\n"
+            f"• **Banner:** {'Configurado ✅' if cfg.get('painel_banner') else 'Não definido'}"
         ),
         color=parse_cor(cfg.get("painel_cor") or "#1E6BFF")
     )
@@ -386,7 +378,7 @@ class SelectCorDropdown(discord.ui.Select):
             discord.SelectOption(label="Ciano", value="ciano", emoji="🩵"),
             discord.SelectOption(label="Cinza Escuro", value="escuro", emoji="⚫"),
         ]
-        super().__init__(placeholder="🎨 Escolher cor pronta (sem código)...", options=options, row=0)
+        super().__init__(placeholder="🎨 Escolher cor pronta...", options=options, row=0)
 
     async def callback(self, interaction: discord.Interaction):
         _, hex_cor = CORES_PRONTAS[self.values[0]]
@@ -400,7 +392,7 @@ class AparenciaView(discord.ui.View):
         self.guild_id = guild_id
         self.add_item(SelectCorDropdown(guild_id))
 
-    @discord.ui.button(label="Editar Textos & Imagens", style=discord.ButtonStyle.primary, emoji="✏️", row=1)
+    @discord.ui.button(label="Textos & Imagens", style=discord.ButtonStyle.primary, emoji="✏️", row=1)
     async def textos(self, interaction: discord.Interaction, button: discord.ui.Button):
         cfg = database.get_config(interaction.guild.id)
         await interaction.response.send_modal(ModalAparenciaTextos(cfg))
@@ -426,10 +418,10 @@ class CargosStaffView(discord.ui.View):
         self.guild_id = guild_id
         self.add_item(SelectCargoStaffDropdown())
 
-    @discord.ui.button(label="Comissão %", style=discord.ButtonStyle.success, emoji="💸", row=1)
-    async def comissao(self, interaction: discord.Interaction, button: discord.ui.Button):
+    @discord.ui.button(label="Taxa Fixa R$", style=discord.ButtonStyle.success, emoji="💸", row=1)
+    async def taxa_fixa(self, interaction: discord.Interaction, button: discord.ui.Button):
         cfg = database.get_config(interaction.guild.id)
-        await interaction.response.send_modal(ModalComissao(cfg))
+        await interaction.response.send_modal(ModalTaxaFixaOrg(cfg))
 
     @discord.ui.button(label="Voltar", style=discord.ButtonStyle.secondary, emoji="⬅️", row=1)
     async def voltar(self, interaction: discord.Interaction, button: discord.ui.Button):
@@ -439,7 +431,7 @@ class CargosStaffView(discord.ui.View):
 class SelectCategoriaDiscordDropdown(discord.ui.ChannelSelect):
     def __init__(self):
         super().__init__(
-            placeholder="📁 Selecionar categoria padrão onde os tickets abrem...",
+            placeholder="📁 Selecionar categoria padrão para canais...",
             channel_types=[discord.ChannelType.category],
             min_values=1,
             max_values=1,
@@ -480,7 +472,7 @@ class SelectLogGeralDropdown(discord.ui.ChannelSelect):
 class SelectLogFinanceiroDropdown(discord.ui.ChannelSelect):
     def __init__(self):
         super().__init__(
-            placeholder="💰 Selecionar canal de Logs Financeiros (opcional)...",
+            placeholder="💰 Selecionar canal de Logs Financeiros...",
             channel_types=[discord.ChannelType.text],
             min_values=1,
             max_values=1,
@@ -519,7 +511,7 @@ class SelectTipoAlvoTopico(discord.ui.Select):
                 for c in cats[:25]
             ]
         super().__init__(
-            placeholder="🧵 1. Escolha o tipo de ticket para configurar tópico...",
+            placeholder="🧵 1. Escolha o tipo de ticket...",
             options=options,
             disabled=(not cats),
             row=0
@@ -540,7 +532,7 @@ class SelectCanalTopicoCategoria(discord.ui.ChannelSelect):
         self.guild_id = guild_id
         self.tipo_selecionado_id = tipo_selecionado_id
         super().__init__(
-            placeholder="🧵 2. Escolha o canal onde os tópicos dessa categoria abrem...",
+            placeholder="🧵 2. Escolha o canal dos tópicos...",
             channel_types=[discord.ChannelType.text],
             min_values=1,
             max_values=1,
@@ -571,11 +563,11 @@ class TiposTicketView(discord.ui.View):
         self.add_item(SelectTipoAlvoTopico(guild_id, tipo_selecionado_id))
         self.add_item(SelectCanalTopicoCategoria(guild_id, tipo_selecionado_id))
 
-    @discord.ui.button(label="Adicionar Tipo", style=discord.ButtonStyle.success, emoji="➕", row=2)
+    @discord.ui.button(label="Adicionar", style=discord.ButtonStyle.success, emoji="➕", row=2)
     async def add_tipo(self, interaction: discord.Interaction, button: discord.ui.Button):
         await interaction.response.send_modal(ModalAddTipo())
 
-    @discord.ui.button(label="Remover Tipo", style=discord.ButtonStyle.danger, emoji="🗑️", row=2)
+    @discord.ui.button(label="Remover", style=discord.ButtonStyle.danger, emoji="🗑️", row=2)
     async def rem_tipo(self, interaction: discord.Interaction, button: discord.ui.Button):
         await interaction.response.send_modal(ModalRemoverTipo())
 
@@ -612,17 +604,17 @@ class CentralControleView(discord.ui.View):
         cfg = database.get_config(interaction.guild.id)
         await interaction.response.edit_message(embed=montar_embed_aparencia(cfg), view=AparenciaView(interaction.guild.id))
 
-    @discord.ui.button(label="Tipos de Ticket", style=discord.ButtonStyle.primary, emoji="📁", row=0)
+    @discord.ui.button(label="Tipos", style=discord.ButtonStyle.primary, emoji="📁", row=0)
     async def btn_tipos(self, interaction: discord.Interaction, button: discord.ui.Button):
         cfg = database.get_config(interaction.guild.id)
         await interaction.response.edit_message(embed=montar_embed_tipos(interaction.guild, cfg), view=TiposTicketView(interaction.guild.id))
 
-    @discord.ui.button(label="Cargos Staff", style=discord.ButtonStyle.primary, emoji="👤", row=1)
+    @discord.ui.button(label="Staff & Taxa", style=discord.ButtonStyle.primary, emoji="👤", row=1)
     async def btn_cargos(self, interaction: discord.Interaction, button: discord.ui.Button):
         cfg = database.get_config(interaction.guild.id)
         embed = discord.Embed(
-            title="👤 Cargos Staff & Comissão",
-            description="Selecione o cargo que atende os tickets e, se quiser, ajuste a % de comissão automática.",
+            title="👤 Cargos Staff & Taxa da Org",
+            description="Selecione o cargo que atende os tickets e configure a **Taxa Fixa da Org (R$)** por ticket assumido e fechado.",
             color=discord.Color.blurple()
         )
         await interaction.response.edit_message(embed=embed, view=CargosStaffView(interaction.guild.id))
@@ -632,7 +624,7 @@ class CentralControleView(discord.ui.View):
         cfg = database.get_config(interaction.guild.id)
         await interaction.response.edit_message(embed=montar_embed_logs(interaction.guild, cfg), view=LogsConfigView(interaction.guild.id))
 
-    @discord.ui.button(label="Destinos Ticket", style=discord.ButtonStyle.primary, emoji="📂", row=1)
+    @discord.ui.button(label="Destinos", style=discord.ButtonStyle.primary, emoji="📂", row=1)
     async def btn_destinos(self, interaction: discord.Interaction, button: discord.ui.Button):
         embed = discord.Embed(
             title="📂 Categoria de Destino",
@@ -643,15 +635,21 @@ class CentralControleView(discord.ui.View):
 
     @discord.ui.button(label="Estatísticas", style=discord.ButtonStyle.secondary, emoji="📊", row=2)
     async def btn_stats(self, interaction: discord.Interaction, button: discord.ui.Button):
+        cfg = database.get_config(interaction.guild.id)
+        taxa_atual = float(cfg.get("taxa_fixa_org", 0.0) or 0.0)
         rows = database.get_ranking(interaction.guild.id)
         if not rows:
-            txt = "Nenhuma venda/receita registrada até agora."
+            txt = f"**Taxa Fixa Atual:** `R$ {taxa_atual:.2f}` por ticket\n\nNenhum ticket assumido e finalizado registrado até agora."
         else:
-            linhas = []
-            for idx, (staff_id, qtd, bruto, lucro, comissao) in enumerate(rows, start=1):
-                linhas.append(f"**{idx}.** <@{staff_id}> — `{qtd}` atend. | Receita: **R$ {bruto:.2f}** | Lucro: **R$ {lucro:.2f}**")
+            total_org = sum(float(r[3] or 0.0) for r in rows)
+            total_tickets = sum(int(r[1] or 0) for r in rows)
+            linhas = [
+                f"**Taxa Fixa Atual:** `R$ {taxa_atual:.2f}` | **Tickets:** `{total_tickets}` | **Total Org:** **R$ {total_org:.2f}**\n"
+            ]
+            for idx, (staff_id, qtd, bruto, lucro_org, comissao) in enumerate(rows, start=1):
+                linhas.append(f"**{idx}.** <@{staff_id}> — `{qtd}` tickets | Org: **R$ {(lucro_org or 0.0):.2f}**")
             txt = "\n".join(linhas)
-        embed = discord.Embed(title="📊 Receita, Lucro & Ranking Staff", description=txt, color=discord.Color.gold())
+        embed = discord.Embed(title="📊 Taxa da Org & Ranking Staff", description=txt, color=discord.Color.gold())
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
     @discord.ui.button(label="Enviar Painel", style=discord.ButtonStyle.success, emoji="🚀", row=2)
@@ -703,7 +701,7 @@ class SelectAcoesEquipeTicket(discord.ui.Select):
             discord.SelectOption(label="Adicionar pessoa", value="add_pessoa", description="Liberar acesso para outro membro", emoji="➕"),
             discord.SelectOption(label="Renomear", value="renomear", description="Alterar o nome do canal ou tópico", emoji="✏️"),
             discord.SelectOption(label="Respostas rápidas", value="respostas_rapidas", description="Enviar uma resposta cadastrada", emoji="📋"),
-            discord.SelectOption(label="Painel avançado", value="painel_avancado", description="Registrar lucro, prioridade e outras ações", emoji="🛡️"),
+            discord.SelectOption(label="Painel avançado", value="painel_avancado", description="Registrar lançamento manual da org", emoji="🛡️"),
         ]
         super().__init__(
             placeholder="Ações da equipe...",
@@ -806,24 +804,37 @@ class ControlesTicketView(discord.ui.View):
         cursor = conn.cursor()
         cursor.execute("SELECT user_id, staff_id, categoria FROM tickets WHERE channel_id = ?", (canal_id,))
         t_data = cursor.fetchone()
-        cursor.execute("SELECT SUM(valor_bruto), SUM(lucro_casa), SUM(comissao_atendente) FROM financeiro WHERE ticket_channel = ?", (canal_id,))
-        fin_data = cursor.fetchone()
         cursor.execute("DELETE FROM tickets WHERE channel_id = ?", (canal_id,))
         conn.commit()
         conn.close()
 
+        cliente_id = t_data[0] if t_data else None
+        staff_id = t_data[1] if (t_data and t_data[1]) else None
+        categoria_txt = t_data[2] if (t_data and t_data[2]) else "N/A"
+
         cfg = database.get_config(interaction.guild.id)
+        taxa_org = float(cfg.get("taxa_fixa_org", 0.0) or 0.0)
+
+        valor_contabilizado = 0.0
+        if staff_id and taxa_org > 0:
+            valor_contabilizado = database.registrar_taxa_ticket_finalizado(
+                interaction.guild.id, staff_id, canal_id, taxa_org
+            )
+
         if cfg.get("log_channel_id"):
             log_channel = interaction.guild.get_channel(cfg["log_channel_id"])
             if log_channel and log_channel.id != canal_id:
                 try:
                     embed_log = discord.Embed(title="📑 Ticket Encerrado e Apagado", color=discord.Color.orange(), timestamp=datetime.datetime.now())
                     embed_log.add_field(name="Canal/Tópico", value=nome_canal, inline=True)
-                    embed_log.add_field(name="Categoria", value=t_data[2] if t_data else "N/A", inline=True)
-                    embed_log.add_field(name="Cliente", value=f"<@{t_data[0]}>" if t_data else "Desconhecido", inline=True)
-                    embed_log.add_field(name="Atendente", value=f"<@{t_data[1]}>" if (t_data and t_data[1]) else "Ninguém assumiu", inline=True)
-                    embed_log.add_field(name="Receita Bruta", value=f"R$ {(fin_data[0] or 0.0):.2f}", inline=True)
-                    embed_log.add_field(name="Lucro Casa", value=f"R$ {(fin_data[1] or 0.0):.2f}", inline=True)
+                    embed_log.add_field(name="Categoria", value=categoria_txt, inline=True)
+                    embed_log.add_field(name="Cliente", value=f"<@{cliente_id}>" if cliente_id else "Desconhecido", inline=True)
+                    embed_log.add_field(name="Atendente", value=f"<@{staff_id}>" if staff_id else "Não assumido", inline=True)
+                    embed_log.add_field(
+                        name="Taxa Fixa Org",
+                        value=f"R$ {valor_contabilizado:.2f}" if staff_id else "R$ 0.00 (sem atendente)",
+                        inline=True
+                    )
                     if arquivo:
                         await log_channel.send(embed=embed_log, file=arquivo)
                     else:
