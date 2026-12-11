@@ -701,8 +701,8 @@ class SelectAcoesEquipeTicket(discord.ui.Select):
             discord.SelectOption(label="Adicionar pessoa", value="add_pessoa", description="Liberar acesso para outro membro", emoji="➕"),
             discord.SelectOption(label="Renomear", value="renomear", description="Alterar o nome do canal ou tópico", emoji="✏️"),
             discord.SelectOption(label="Respostas rápidas", value="respostas_rapidas", description="Enviar uma resposta cadastrada", emoji="📋"),
-            discord.SelectOption(label="Painel avançado", value="painel_avancado", description="Registrar lançamento manual da org", emoji="🛡️"),
         ]
+        
         super().__init__(
             placeholder="Ações da equipe...",
             min_values=1,
