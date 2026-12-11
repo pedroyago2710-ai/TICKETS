@@ -1,4 +1,5 @@
 import os
+import asyncio
 import discord
 from discord.ext import commands
 from discord import app_commands
@@ -118,6 +119,7 @@ def montar_embed_central(guild: discord.Guild, cfg: dict) -> discord.Embed:
     fin_chan = guild.get_channel(cfg["finance_log_id"]) if cfg.get("finance_log_id") else None
     cat_padrao = guild.get_channel(cfg["default_category_id"]) if cfg.get("default_category_id") else None
     comissao = cfg.get("comissao_staff", 0.0) or 0.0
+    topicos_ativos = sum(1 for c in cats if c.get("topico_channel_id"))
 
     nome_painel = cfg.get("painel_titulo") or "Central de Suporte"
     embed = discord.Embed(
@@ -127,7 +129,7 @@ def montar_embed_central(guild: discord.Guild, cfg: dict) -> discord.Embed:
             "**Estado do Ambiente:**\n"
             f"• **Status:** ✅ Ativo\n"
             f"• **Cor:** `{nome_cor_atual(cfg.get('painel_cor'))}`\n"
-            f"• **Categorias Habilitadas:** `{len(cats)}` ativas\n"
+            f"• **Categorias Habilitadas:** `{len(cats)}` ativas (`{topicos_ativos}` em Modo Tópico)\n"
             f"• **Cargo Staff:** {staff_role.mention if staff_role else '`Não configurado`'}\n"
             f"• **Logs Tickets:** {log_chan.mention if log_chan else '`Não configurado`'}\n"
             f"• **Logs Financeiro:** {fin_chan.mention if fin_chan else '`Mesmo dos logs`'}\n"
@@ -162,14 +164,24 @@ def montar_embed_tipos(guild: discord.Guild, cfg: dict) -> discord.Embed:
     else:
         linhas = []
         for c in cats:
+            if c.get("topico_channel_id"):
+                modo_txt = f" • 🧵 Tópico em <#{c['topico_channel_id']}>"
+            elif c.get("discord_cat_id"):
+                modo_txt = f" • 📁 Canal em <#{c['discord_cat_id']}>"
+            else:
+                modo_txt = " • 📁 Canal padrão"
             cargo_txt = f" • Cargo: <@&{c['cargo_especifico_id']}>" if c.get("cargo_especifico_id") else ""
-            cat_txt = f" • Cat: <#{c['discord_cat_id']}>" if c.get("discord_cat_id") else ""
-            linhas.append(f"`#{c['id']}` {c['emoji'] or '🎫'} **{c['nome']}** — {c['descricao'] or 'Sem descrição'}{cargo_txt}{cat_txt}")
+            linhas.append(f"`#{c['id']}` {c['emoji'] or '🎫'} **{c['nome']}** — {c['descricao'] or 'Sem descrição'}{modo_txt}{cargo_txt}")
         lista_txt = "\n".join(linhas)
 
     return discord.Embed(
-        title="📁 Tipos de Ticket",
-        description=f"✨ *Gerenciando opções do menu dropdown*\n\n**Total:** `{len(cats)}` tipos\n\n{lista_txt}",
+        title="📁 Tipos de Ticket & Modo Tópico",
+        description=(
+            f"✨ *Gerenciando opções do menu dropdown*\n\n"
+            f"**Total:** `{len(cats)}` tipos\n"
+            f"*Para usar **Modo Tópico** em uma categoria: selecione o **ID** na lista abaixo e escolha o **canal configurado** onde os tópicos serão criados.*\n\n"
+            f"{lista_txt}"
+        ),
         color=discord.Color.blurple()
     )
 
@@ -260,7 +272,8 @@ class ModalAddTipo(discord.ui.Modal, title="Adicionar Tipo de Ticket"):
             self.descricao.value.strip() or "Abrir atendimento",
             self.emoji.value.strip() or "🎫",
             cfg.get("default_category_id"),
-            cfg.get("staff_role_id")
+            cfg.get("staff_role_id"),
+            None
         )
         bot.add_view(PainelClienteView(interaction.guild.id))
         await interaction.response.edit_message(embed=montar_embed_tipos(interaction.guild, cfg), view=TiposTicketView(interaction.guild.id))
@@ -280,15 +293,15 @@ class ModalRemoverTipo(discord.ui.Modal, title="Remover Tipo de Ticket"):
         await interaction.response.edit_message(embed=montar_embed_tipos(interaction.guild, cfg), view=TiposTicketView(interaction.guild.id))
 
 class ModalRenomearTicket(discord.ui.Modal, title="Renomear Ticket"):
-    novo_nome = discord.ui.TextInput(label="Novo nome do canal", placeholder="ex: suporte-cliente", max_length=90, required=True)
+    novo_nome = discord.ui.TextInput(label="Novo nome", placeholder="ex: suporte-cliente", max_length=90, required=True)
 
     async def on_submit(self, interaction: discord.Interaction):
         nome_limpo = self.novo_nome.value.strip().lower().replace(" ", "-")
         try:
             await interaction.channel.edit(name=nome_limpo)
-            await interaction.response.send_message(f"✅ Canal renomeado para `{nome_limpo}`.", ephemeral=True)
+            await interaction.response.send_message(f"✅ Nome atualizado para `{nome_limpo}`.", ephemeral=True)
         except discord.Forbidden:
-            await interaction.response.send_message("❌ Sem permissão para renomear este canal.", ephemeral=True)
+            await interaction.response.send_message("❌ Sem permissão para renomear aqui.", ephemeral=True)
 
 class ModalAdicionarPessoaTicket(discord.ui.Modal, title="Adicionar Pessoa ao Ticket"):
     user_id_input = discord.ui.TextInput(label="ID do usuário", placeholder="Cole o ID numérico do membro", max_length=25, required=True)
@@ -300,7 +313,10 @@ class ModalAdicionarPessoaTicket(discord.ui.Modal, title="Adicionar Pessoa ao Ti
         except Exception:
             return await interaction.response.send_message("❌ Membro não encontrado neste servidor.", ephemeral=True)
 
-        await interaction.channel.set_permissions(membro, read_messages=True, send_messages=True, attach_files=True)
+        if isinstance(interaction.channel, discord.Thread):
+            await interaction.channel.add_user(membro)
+        else:
+            await interaction.channel.set_permissions(membro, read_messages=True, send_messages=True, attach_files=True)
         await interaction.response.send_message(f"✅ {membro.mention} foi adicionado ao ticket.")
 
 class ModalVenda(discord.ui.Modal, title="Registrar Receita e Lucro"):
@@ -487,20 +503,96 @@ class LogsConfigView(discord.ui.View):
         cfg = database.get_config(interaction.guild.id)
         await interaction.response.edit_message(embed=montar_embed_central(interaction.guild, cfg), view=CentralControleView(interaction.guild.id))
 
+class SelectTipoAlvoTopico(discord.ui.Select):
+    def __init__(self, guild_id: int, selecionado_id: int | None = None):
+        cats = database.get_categorias(guild_id)
+        if not cats:
+            options = [discord.SelectOption(label="Crie um tipo primeiro", value="none", default=True)]
+        else:
+            options = [
+                discord.SelectOption(
+                    label=f"#{c['id']} • {c['nome']}"[:100],
+                    value=str(c["id"]),
+                    description="Modo Tópico" if c.get("topico_channel_id") else "Modo Canal",
+                    default=(selecionado_id == c["id"])
+                )
+                for c in cats[:25]
+            ]
+        super().__init__(
+            placeholder="🧵 1. Escolha o tipo de ticket para configurar tópico...",
+            options=options,
+            disabled=(not cats),
+            row=0
+        )
+
+    async def callback(self, interaction: discord.Interaction):
+        if self.values[0] == "none":
+            return await interaction.response.defer()
+        tipo_id = int(self.values[0])
+        cfg = database.get_config(interaction.guild.id)
+        await interaction.response.edit_message(
+            embed=montar_embed_tipos(interaction.guild, cfg),
+            view=TiposTicketView(interaction.guild.id, tipo_selecionado_id=tipo_id)
+        )
+
+class SelectCanalTopicoCategoria(discord.ui.ChannelSelect):
+    def __init__(self, guild_id: int, tipo_selecionado_id: int | None):
+        self.guild_id = guild_id
+        self.tipo_selecionado_id = tipo_selecionado_id
+        super().__init__(
+            placeholder="🧵 2. Escolha o canal onde os tópicos dessa categoria abrem...",
+            channel_types=[discord.ChannelType.text],
+            min_values=1,
+            max_values=1,
+            row=1
+        )
+
+    async def callback(self, interaction: discord.Interaction):
+        cats = database.get_categorias(self.guild_id)
+        if not cats:
+            return await interaction.response.send_message("❌ Crie um tipo de ticket primeiro.", ephemeral=True)
+
+        alvo_id = self.tipo_selecionado_id or cats[0]["id"]
+        canal_escolhido = self.values[0]
+        database.update_categoria_topico(self.guild_id, alvo_id, canal_escolhido.id)
+        bot.add_view(PainelClienteView(self.guild_id))
+
+        cfg = database.get_config(self.guild_id)
+        await interaction.response.edit_message(
+            embed=montar_embed_tipos(interaction.guild, cfg),
+            view=TiposTicketView(self.guild_id, tipo_selecionado_id=alvo_id)
+        )
+
 class TiposTicketView(discord.ui.View):
-    def __init__(self, guild_id: int):
+    def __init__(self, guild_id: int, tipo_selecionado_id: int | None = None):
         super().__init__(timeout=300)
         self.guild_id = guild_id
+        self.tipo_selecionado_id = tipo_selecionado_id
+        self.add_item(SelectTipoAlvoTopico(guild_id, tipo_selecionado_id))
+        self.add_item(SelectCanalTopicoCategoria(guild_id, tipo_selecionado_id))
 
-    @discord.ui.button(label="Adicionar Tipo", style=discord.ButtonStyle.success, emoji="➕")
+    @discord.ui.button(label="Adicionar Tipo", style=discord.ButtonStyle.success, emoji="➕", row=2)
     async def add_tipo(self, interaction: discord.Interaction, button: discord.ui.Button):
         await interaction.response.send_modal(ModalAddTipo())
 
-    @discord.ui.button(label="Remover Tipo", style=discord.ButtonStyle.danger, emoji="🗑️")
+    @discord.ui.button(label="Remover Tipo", style=discord.ButtonStyle.danger, emoji="🗑️", row=2)
     async def rem_tipo(self, interaction: discord.Interaction, button: discord.ui.Button):
         await interaction.response.send_modal(ModalRemoverTipo())
 
-    @discord.ui.button(label="Voltar", style=discord.ButtonStyle.secondary, emoji="⬅️")
+    @discord.ui.button(label="Modo Canal", style=discord.ButtonStyle.secondary, emoji="📁", row=2)
+    async def modo_canal(self, interaction: discord.Interaction, button: discord.ui.Button):
+        cats = database.get_categorias(self.guild_id)
+        if cats:
+            alvo_id = self.tipo_selecionado_id or cats[0]["id"]
+            database.update_categoria_topico(self.guild_id, alvo_id, None)
+            bot.add_view(PainelClienteView(self.guild_id))
+        cfg = database.get_config(interaction.guild.id)
+        await interaction.response.edit_message(
+            embed=montar_embed_tipos(interaction.guild, cfg),
+            view=TiposTicketView(self.guild_id, tipo_selecionado_id=self.tipo_selecionado_id)
+        )
+
+    @discord.ui.button(label="Voltar", style=discord.ButtonStyle.secondary, emoji="⬅️", row=2)
     async def voltar(self, interaction: discord.Interaction, button: discord.ui.Button):
         cfg = database.get_config(interaction.guild.id)
         await interaction.response.edit_message(embed=montar_embed_central(interaction.guild, cfg), view=CentralControleView(interaction.guild.id))
@@ -544,7 +636,7 @@ class CentralControleView(discord.ui.View):
     async def btn_destinos(self, interaction: discord.Interaction, button: discord.ui.Button):
         embed = discord.Embed(
             title="📂 Categoria de Destino",
-            description="Escolha em qual categoria do servidor os novos tickets devem ser criados.",
+            description="Escolha em qual categoria do servidor os novos tickets em canal devem ser criados.",
             color=discord.Color.blurple()
         )
         await interaction.response.edit_message(embed=embed, view=DestinosView(interaction.guild.id))
@@ -594,14 +686,15 @@ class CriarPainelInicialView(discord.ui.View):
         cfg = database.get_config(interaction.guild.id)
         await interaction.response.edit_message(embed=montar_embed_central(interaction.guild, cfg), view=CentralControleView(interaction.guild.id))
 
-# --- CONTROLES DENTRO DO TICKET ---
-async def gerar_arquivo_transcript(channel: discord.TextChannel) -> discord.File:
+# --- CONTROLES DENTRO DO TICKET (CANAL OU TÓPICO) ---
+async def gerar_arquivo_transcript(channel: discord.abc.Messageable) -> discord.File:
     mensagens = []
     async for msg in channel.history(limit=500, oldest_first=True):
         hora = msg.created_at.strftime("%d/%m/%Y %H:%M")
         mensagens.append(f"[{hora}] {msg.author.name}: {msg.content}")
     texto = "\n".join(mensagens) or "Sem mensagens."
-    return discord.File(io.BytesIO(texto.encode("utf-8")), filename=f"transcript-{channel.name}.txt")
+    nome_arq = getattr(channel, "name", "ticket")
+    return discord.File(io.BytesIO(texto.encode("utf-8")), filename=f"transcript-{nome_arq}.txt")
 
 class SelectAcoesEquipeTicket(discord.ui.Select):
     def __init__(self):
@@ -697,33 +790,58 @@ class ControlesTicketView(discord.ui.View):
 
     @discord.ui.button(label="Fechar", style=discord.ButtonStyle.danger, custom_id="fechar_ticket", emoji="🔒", row=2)
     async def fechar(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await interaction.response.send_message("⏳ Gerando transcript e encerrando em 5 segundos...")
+        await interaction.response.send_message("⏳ Gerando transcript e apagando em 3 segundos...")
 
-        arquivo = await gerar_arquivo_transcript(interaction.channel)
+        canal_alvo = interaction.channel
+        canal_id = canal_alvo.id
+        nome_canal = getattr(canal_alvo, "name", f"ticket-{canal_id}")
+
+        arquivo = None
+        try:
+            arquivo = await gerar_arquivo_transcript(canal_alvo)
+        except Exception:
+            arquivo = None
 
         conn = sqlite3.connect(database.DB_NAME)
         cursor = conn.cursor()
-        cursor.execute("SELECT user_id, staff_id, categoria FROM tickets WHERE channel_id = ?", (interaction.channel.id,))
+        cursor.execute("SELECT user_id, staff_id, categoria FROM tickets WHERE channel_id = ?", (canal_id,))
         t_data = cursor.fetchone()
-        cursor.execute("SELECT SUM(valor_bruto), SUM(lucro_casa), SUM(comissao_atendente) FROM financeiro WHERE ticket_channel = ?", (interaction.channel.id,))
+        cursor.execute("SELECT SUM(valor_bruto), SUM(lucro_casa), SUM(comissao_atendente) FROM financeiro WHERE ticket_channel = ?", (canal_id,))
         fin_data = cursor.fetchone()
+        cursor.execute("DELETE FROM tickets WHERE channel_id = ?", (canal_id,))
+        conn.commit()
         conn.close()
 
         cfg = database.get_config(interaction.guild.id)
         if cfg.get("log_channel_id"):
             log_channel = interaction.guild.get_channel(cfg["log_channel_id"])
-            if log_channel:
-                embed_log = discord.Embed(title="📑 Ticket Finalizado", color=discord.Color.orange(), timestamp=datetime.datetime.now())
-                embed_log.add_field(name="Canal", value=interaction.channel.name, inline=True)
-                embed_log.add_field(name="Categoria", value=t_data[2] if t_data else "N/A", inline=True)
-                embed_log.add_field(name="Cliente", value=f"<@{t_data[0]}>" if t_data else "Desconhecido", inline=True)
-                embed_log.add_field(name="Atendente", value=f"<@{t_data[1]}>" if (t_data and t_data[1]) else "Ninguém assumiu", inline=True)
-                embed_log.add_field(name="Receita Bruta", value=f"R$ {(fin_data[0] or 0.0):.2f}", inline=True)
-                embed_log.add_field(name="Lucro Casa", value=f"R$ {(fin_data[1] or 0.0):.2f}", inline=True)
-                await log_channel.send(embed=embed_log, file=arquivo)
+            if log_channel and log_channel.id != canal_id:
+                try:
+                    embed_log = discord.Embed(title="📑 Ticket Encerrado e Apagado", color=discord.Color.orange(), timestamp=datetime.datetime.now())
+                    embed_log.add_field(name="Canal/Tópico", value=nome_canal, inline=True)
+                    embed_log.add_field(name="Categoria", value=t_data[2] if t_data else "N/A", inline=True)
+                    embed_log.add_field(name="Cliente", value=f"<@{t_data[0]}>" if t_data else "Desconhecido", inline=True)
+                    embed_log.add_field(name="Atendente", value=f"<@{t_data[1]}>" if (t_data and t_data[1]) else "Ninguém assumiu", inline=True)
+                    embed_log.add_field(name="Receita Bruta", value=f"R$ {(fin_data[0] or 0.0):.2f}", inline=True)
+                    embed_log.add_field(name="Lucro Casa", value=f"R$ {(fin_data[1] or 0.0):.2f}", inline=True)
+                    if arquivo:
+                        await log_channel.send(embed=embed_log, file=arquivo)
+                    else:
+                        await log_channel.send(embed=embed_log)
+                except Exception:
+                    pass
 
-        await discord.utils.sleep_until(discord.utils.utcnow() + datetime.timedelta(seconds=5))
-        await interaction.channel.delete()
+        await asyncio.sleep(3)
+
+        try:
+            await canal_alvo.delete()
+        except discord.Forbidden:
+            try:
+                await canal_alvo.send("❌ Sem permissão para apagar este ticket. Ative **Gerenciar Canais** / **Gerenciar Tópicos** para o bot.")
+            except Exception:
+                pass
+        except discord.NotFound:
+            pass
 
     @discord.ui.button(label="Assumir", style=discord.ButtonStyle.success, custom_id="assumir_ticket", emoji="🙋‍♂️", row=2)
     async def assumir(self, interaction: discord.Interaction, button: discord.ui.Button):
@@ -744,7 +862,8 @@ class ControlesTicketView(discord.ui.View):
         cliente = interaction.guild.get_member(cliente_id) or interaction.user
 
         try:
-            await interaction.channel.edit(topic=f"Atendido por: {interaction.user.name} ({interaction.user.id})")
+            if not isinstance(interaction.channel, discord.Thread):
+                await interaction.channel.edit(topic=f"Atendido por: {interaction.user.name} ({interaction.user.id})")
         except discord.Forbidden:
             pass
 
@@ -756,8 +875,14 @@ class ControlesTicketView(discord.ui.View):
 
     @discord.ui.button(label="Sair", style=discord.ButtonStyle.secondary, custom_id="sair_ticket", emoji="🚪", row=2)
     async def sair(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await interaction.channel.set_permissions(interaction.user, read_messages=False, send_messages=False)
-        await interaction.response.send_message("🚪 Você saiu deste ticket.", ephemeral=True)
+        try:
+            if isinstance(interaction.channel, discord.Thread):
+                await interaction.channel.remove_user(interaction.user)
+            else:
+                await interaction.channel.set_permissions(interaction.user, read_messages=False, send_messages=False)
+            await interaction.response.send_message("🚪 Você saiu deste ticket.", ephemeral=True)
+        except discord.Forbidden:
+            await interaction.response.send_message("❌ Sem permissão para remover você daqui.", ephemeral=True)
 
 class SelectCategoriaCliente(discord.ui.Select):
     def __init__(self, guild_id: int):
@@ -785,6 +910,7 @@ class SelectCategoriaCliente(discord.ui.Select):
         cat_nome = "Suporte"
         discord_cat_id = cfg.get("default_category_id")
         cargo_especifico_id = None
+        topico_channel_id = None
 
         if escolha != "geral":
             cats = database.get_categorias(interaction.guild.id)
@@ -793,11 +919,65 @@ class SelectCategoriaCliente(discord.ui.Select):
                 cat_nome = encontrada["nome"]
                 discord_cat_id = encontrada["discord_cat_id"] or discord_cat_id
                 cargo_especifico_id = encontrada["cargo_especifico_id"]
+                topico_channel_id = encontrada.get("topico_channel_id")
 
-        category = interaction.guild.get_channel(discord_cat_id) if discord_cat_id else None
         staff_role = interaction.guild.get_role(cfg["staff_role_id"]) if cfg.get("staff_role_id") else None
         extra_role = interaction.guild.get_role(cargo_especifico_id) if cargo_especifico_id else None
 
+        mencoes = []
+        if extra_role:
+            mencoes.append(extra_role.mention)
+        elif staff_role:
+            mencoes.append(staff_role.mention)
+
+        if topico_channel_id:
+            canal_base = interaction.guild.get_channel(topico_channel_id)
+            if not isinstance(canal_base, discord.TextChannel):
+                return await interaction.response.send_message(
+                    "❌ O canal configurado para tópicos dessa categoria não foi encontrado ou não é um canal de texto.",
+                    ephemeral=True
+                )
+
+            nome_topico = f"ticket-{interaction.user.name}"[:95]
+            try:
+                topico = await canal_base.create_thread(
+                    name=nome_topico,
+                    type=discord.ChannelType.private_thread,
+                    invitable=False
+                )
+            except discord.Forbidden:
+                return await interaction.response.send_message(
+                    f"❌ Não tenho permissão para criar tópicos privados em {canal_base.mention}. Ative **Criar Tópicos Privados** e **Gerenciar Tópicos** para o bot.",
+                    ephemeral=True
+                )
+
+            try:
+                await topico.add_user(interaction.user)
+                if staff_role:
+                    for m in staff_role.members[:15]:
+                        await topico.add_user(m)
+                if extra_role:
+                    for m in extra_role.members[:15]:
+                        await topico.add_user(m)
+            except discord.Forbidden:
+                pass
+
+            conn = sqlite3.connect(database.DB_NAME)
+            cursor = conn.cursor()
+            cursor.execute(
+                "INSERT INTO tickets (channel_id, guild_id, user_id, staff_id, categoria, status) VALUES (?, ?, ?, ?, ?, ?)",
+                (topico.id, interaction.guild.id, interaction.user.id, None, cat_nome, "aberto")
+            )
+            conn.commit()
+            conn.close()
+
+            embed_ticket = montar_embed_ticket_aberto(
+                interaction.guild, cfg, interaction.user, cat_nome, topico.id, None
+            )
+            await topico.send(content=" ".join(mencoes) if mencoes else None, embed=embed_ticket, view=ControlesTicketView())
+            return await interaction.response.send_message(f"✅ Ticket aberto em tópico: {topico.mention}", ephemeral=True)
+
+        category = interaction.guild.get_channel(discord_cat_id) if discord_cat_id else None
         overwrites = {
             interaction.guild.default_role: discord.PermissionOverwrite(read_messages=False),
             interaction.user: discord.PermissionOverwrite(read_messages=True, send_messages=True, attach_files=True),
@@ -828,12 +1008,6 @@ class SelectCategoriaCliente(discord.ui.Select):
         )
         conn.commit()
         conn.close()
-
-        mencoes = []
-        if extra_role:
-            mencoes.append(extra_role.mention)
-        elif staff_role:
-            mencoes.append(staff_role.mention)
 
         embed_ticket = montar_embed_ticket_aberto(
             interaction.guild, cfg, interaction.user, cat_nome, canal.id, None
@@ -871,7 +1045,10 @@ async def add_usuario(interaction: discord.Interaction, membro: discord.Member):
     cfg = database.get_config(interaction.guild.id)
     if not tem_perm_staff(interaction.user, cfg):
         return await interaction.response.send_message("❌ Sem permissão.", ephemeral=True)
-    await interaction.channel.set_permissions(membro, read_messages=True, send_messages=True, attach_files=True)
+    if isinstance(interaction.channel, discord.Thread):
+        await interaction.channel.add_user(membro)
+    else:
+        await interaction.channel.set_permissions(membro, read_messages=True, send_messages=True, attach_files=True)
     await interaction.response.send_message(f"✅ {membro.mention} foi adicionado ao ticket.")
 
 if not TOKEN:
