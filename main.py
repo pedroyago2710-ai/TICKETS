@@ -70,7 +70,6 @@ class BotTickets(commands.Bot):
 
 bot = BotTickets()
 
-# --- HELPERS DE EMBED DO PAINEL E CENTRAL ---
 def montar_embed_cliente(cfg: dict) -> discord.Embed:
     titulo = cfg.get("painel_titulo") or "🎫 Central de Suporte"
     desc = cfg.get("painel_desc") or "Precisa de ajuda? Selecione uma opção abaixo para abrir um ticket."
@@ -144,7 +143,6 @@ def montar_embed_tipos(guild: discord.Guild, cfg: dict) -> discord.Embed:
         color=discord.Color.blurple()
     )
 
-# --- MODAIS ---
 class ModalNomePainel(discord.ui.Modal, title="Nome / Título do Painel"):
     nome = discord.ui.TextInput(label="Título exibido no topo do painel", max_length=100, required=True)
 
@@ -165,13 +163,15 @@ class ModalAparenciaTextos(discord.ui.Modal, title="Descrição e Imagens do Pai
         required=True
     )
     thumb = discord.ui.TextInput(
-        label="URL da Logo / Thumbnail (Canto superior direito)",
+        label="URL da Logo / Thumbnail",
         placeholder="https://... (vazio remove ou mantém)",
+        max_length=500,
         required=False
     )
     banner = discord.ui.TextInput(
         label="URL do Banner Grande",
         placeholder="https://... (vazio remove ou mantém)",
+        max_length=500,
         required=False
     )
 
@@ -289,7 +289,6 @@ class ModalVenda(discord.ui.Modal, title="Registrar Receita e Lucro"):
                 embed_log.set_footer(text=f"Ticket: {interaction.channel.name}")
                 await chan.send(embed=embed_log)
 
-# --- TELAS SECUNDÁRIAS DA CENTRAL DE CONTROLE ---
 def montar_embed_aparencia(cfg: dict) -> discord.Embed:
     return discord.Embed(
         title="🎨 Aparência do Painel",
@@ -450,7 +449,6 @@ class TiposTicketView(discord.ui.View):
         cfg = database.get_config(interaction.guild.id)
         await interaction.response.edit_message(embed=montar_embed_central(interaction.guild, cfg), view=CentralControleView(interaction.guild.id))
 
-# --- CENTRAL DE CONTROLE PRINCIPAL (IGUAL AO PRINT) ---
 class CentralControleView(discord.ui.View):
     def __init__(self, guild_id: int):
         super().__init__(timeout=600)
@@ -529,7 +527,6 @@ class CentralControleView(discord.ui.View):
         cfg = database.get_config(interaction.guild.id)
         await interaction.response.edit_message(embed=montar_embed_central(interaction.guild, cfg), view=CentralControleView(interaction.guild.id))
 
-# --- VIEW INICIAL QUANDO AINDA NÃO TEM PAINEL CONFIGURADO ---
 class CriarPainelInicialView(discord.ui.View):
     def __init__(self, guild_id: int):
         super().__init__(timeout=300)
@@ -541,7 +538,6 @@ class CriarPainelInicialView(discord.ui.View):
         cfg = database.get_config(interaction.guild.id)
         await interaction.response.edit_message(embed=montar_embed_central(interaction.guild, cfg), view=CentralControleView(interaction.guild.id))
 
-# --- CONTROLES DENTRO DO TICKET ---
 class ControlesTicketView(discord.ui.View):
     def __init__(self):
         super().__init__(timeout=None)
@@ -611,7 +607,6 @@ class ControlesTicketView(discord.ui.View):
         await discord.utils.sleep_until(discord.utils.utcnow() + datetime.timedelta(seconds=5))
         await interaction.channel.delete()
 
-# --- MENU DO CLIENTE NO PAINEL ---
 class SelectCategoriaCliente(discord.ui.Select):
     def __init__(self, guild_id: int):
         cats = database.get_categorias(guild_id)
@@ -661,11 +656,17 @@ class SelectCategoriaCliente(discord.ui.Select):
         if extra_role:
             overwrites[extra_role] = discord.PermissionOverwrite(read_messages=True, send_messages=True)
 
-        canal = await interaction.guild.create_text_channel(
-            name=f"ticket-{interaction.user.name}",
-            category=category,
-            overwrites=overwrites
-        )
+        try:
+            canal = await interaction.guild.create_text_channel(
+                name=f"ticket-{interaction.user.name}",
+                category=category,
+                overwrites=overwrites
+            )
+        except discord.Forbidden:
+            return await interaction.response.send_message(
+                "❌ Não tenho permissão para **Criar/Gerenciar Canais** aqui. Ative **Gerenciar Canais** no cargo do bot e tente de novo.",
+                ephemeral=True
+            )
 
         conn = sqlite3.connect(database.DB_NAME)
         cursor = conn.cursor()
@@ -695,7 +696,6 @@ class PainelClienteView(discord.ui.View):
         super().__init__(timeout=None)
         self.add_item(SelectCategoriaCliente(guild_id))
 
-# --- ÚNICO COMANDO PRINCIPAL: /painel ---
 @bot.tree.command(name="painel", description="Abre a Central de Controle para configurar ou enviar o painel")
 @app_commands.checks.has_permissions(administrator=True)
 async def painel(interaction: discord.Interaction):
