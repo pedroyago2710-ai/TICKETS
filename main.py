@@ -233,7 +233,7 @@ class ModalAparenciaTextos(discord.ui.Modal, title="Descrição e Imagens do Pai
 
 class ModalTaxaFixaOrg(discord.ui.Modal, title="Taxa Fixa da Org por Ticket"):
     valor_taxa = discord.ui.TextInput(
-        label="Taxa fixa da org (R$) por ticket assumido e fechado",
+        label="Taxa fixa da org (R$) por ticket fechado",
         placeholder="Ex: 5.00 ou 10.50 (0 desativa)",
         max_length=10,
         required=True
@@ -578,7 +578,7 @@ class TiposTicketView(discord.ui.View):
             alvo_id = self.tipo_selecionado_id or cats[0]["id"]
             database.update_categoria_topico(self.guild_id, alvo_id, None)
             bot.add_view(PainelClienteView(self.guild_id))
-        cfg = database.get_config(interaction.guild.id)
+        cfg = database.get_config(self.guild.id)
         await interaction.response.edit_message(
             embed=montar_embed_tipos(interaction.guild, cfg),
             view=TiposTicketView(self.guild_id, tipo_selecionado_id=self.tipo_selecionado_id)
