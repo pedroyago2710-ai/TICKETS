@@ -26,7 +26,8 @@ def init_db():
             painel_cor TEXT DEFAULT '#1E6BFF',
             painel_banner TEXT DEFAULT '',
             painel_thumb TEXT DEFAULT '',
-            comissao_staff REAL DEFAULT 0.0
+            comissao_staff REAL DEFAULT 0.0,
+            taxa_fixa_org REAL DEFAULT 0.0
         )
     """)
 
@@ -42,6 +43,7 @@ def init_db():
         "painel_banner": "TEXT DEFAULT ''",
         "painel_thumb": "TEXT DEFAULT ''",
         "comissao_staff": "REAL DEFAULT 0.0",
+        "taxa_fixa_org": "REAL DEFAULT 0.0",
     })
 
     cursor.execute("""
@@ -92,7 +94,7 @@ def init_db():
             guild_id INTEGER,
             staff_id INTEGER,
             ticket_channel INTEGER,
-            valor_bruto REAL,
+            valor_bruto REAL DEFAULT 0.0,
             lucro_casa REAL DEFAULT 0.0,
             comissao_atendente REAL DEFAULT 0.0,
             data TIMESTAMP DEFAULT CURRENT_TIMESTAMP
@@ -187,6 +189,21 @@ def remove_categoria(guild_id, cat_id):
     conn.close()
     return deleted > 0
 
+def registrar_taxa_ticket_finalizado(guild_id, staff_id, channel_id, taxa_fixa_org):
+    """Registra a taxa fixa da org para um ticket que foi assumido e finalizado."""
+    if not staff_id or not taxa_fixa_org or taxa_fixa_org <= 0:
+        return 0.0
+    valor = round(float(taxa_fixa_org), 2)
+    conn = sqlite3.connect(DB_NAME)
+    cursor = conn.cursor()
+    cursor.execute("""
+        INSERT INTO financeiro (guild_id, staff_id, ticket_channel, valor_bruto, lucro_casa, comissao_atendente)
+        VALUES (?, ?, ?, 0.0, ?, 0.0)
+    """, (guild_id, staff_id, channel_id, valor))
+    conn.commit()
+    conn.close()
+    return valor
+
 def registrar_venda(guild_id, staff_id, channel_id, bruto, lucro_casa, comissao):
     conn = sqlite3.connect(DB_NAME)
     cursor = conn.cursor()
@@ -212,10 +229,10 @@ def get_ranking(guild_id):
     conn = sqlite3.connect(DB_NAME)
     cursor = conn.cursor()
     cursor.execute("""
-        SELECT staff_id, COUNT(*) as qtd, SUM(valor_bruto) as bruto, SUM(lucro_casa) as lucro, SUM(comissao_atendente) as comissao
+        SELECT staff_id, COUNT(*) as qtd, SUM(valor_bruto) as bruto, SUM(lucro_casa) as lucro_org, SUM(comissao_atendente) as comissao
         FROM financeiro WHERE guild_id = ?
         GROUP BY staff_id
-        ORDER BY bruto DESC LIMIT 10
+        ORDER BY lucro_org DESC, qtd DESC LIMIT 10
     """, (guild_id,))
     rows = cursor.fetchall()
     conn.close()
