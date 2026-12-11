@@ -3,7 +3,7 @@ import asyncio
 import discord
 from discord.ext import commands
 from discord import app_commands
-from flask import flask
+from flask import Flask
 import sqlite3
 import io
 import datetime
