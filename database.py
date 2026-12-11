@@ -24,6 +24,28 @@ def init_db():
         )
     """)
 
+    # Garante que colunas adicionadas em atualizações existam mesmo em bancos antigos
+    colunas_esperadas = {
+        "staff_role_id": "INTEGER",
+        "admin_role_id": "INTEGER",
+        "log_channel_id": "INTEGER",
+        "finance_log_id": "INTEGER",
+        "default_category_id": "INTEGER",
+        "painel_titulo": "TEXT DEFAULT '📩 Central de Atendimento'",
+        "painel_desc": "TEXT DEFAULT 'Selecione abaixo a categoria desejada para abrir um ticket privado.'",
+        "painel_cor": "TEXT DEFAULT '#2b2d31'",
+        "painel_banner": "TEXT DEFAULT ''",
+        "painel_thumb": "TEXT DEFAULT ''",
+        "comissao_staff": "REAL DEFAULT 0.0",
+    }
+
+    cursor.execute("PRAGMA table_info(config)")
+    colunas_atuais = {row[1] for row in cursor.fetchall()}
+
+    for col_nome, col_tipo in colunas_esperadas.items():
+        if col_nome not in colunas_atuais:
+            cursor.execute(f"ALTER TABLE config ADD COLUMN {col_nome} {col_tipo}")
+
     # Categorias personalizadas do menu dropdown
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS categorias (
