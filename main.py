@@ -1,9 +1,26 @@
 import os
+import threading
+from flask import Flask
 import discord
 from discord import app_commands, ui
 from database import Database
 
 
+# --- Servidor Flask em background para UptimeRobot ---
+web_app = Flask(__name__)
+
+
+@web_app.route("/")
+def home() -> tuple[str, int]:
+    return "Eagle Ticket Bot online!", 200
+
+
+def run_flask() -> None:
+    port = int(os.getenv("PORT", "8080"))
+    web_app.run(host="0.0.0.0", port=port, use_reloader=False)
+
+
+# --- Helpers ---
 def parse_color(hex_str: str | None) -> discord.Color:
     if not hex_str:
         return discord.Color.from_str("#1E6BFF")
@@ -29,6 +46,7 @@ def parse_emoji_arg(emoji_str: str | None) -> str | discord.PartialEmoji | None:
     return raw
 
 
+# --- Modais ---
 class AppearanceModal(ui.Modal, title="Configurar Aparência do Painel"):
     panel_title = ui.TextInput(
         label="Título do Painel",
@@ -150,28 +168,30 @@ class AddCategoryModal(ui.Modal, title="Adicionar Categoria de Ticket"):
         await interaction.response.edit_message(view=view)
 
 
+# --- Componentes V2 ---
 class TicketCategorySelect(ui.Select):
-    def __init__(self, db: Database, guild_id: int, categories: list[dict]):
+    def __init__(self, db: Database, guild_id: int | None, categories: list[dict] | None = None):
         self.db = db
         self.guild_id = guild_id
         options: list[discord.SelectOption] = []
 
-        for cat in categories[:25]:
-            parsed_emoji = parse_emoji_arg(cat.get("emoji"))
-            options.append(
-                discord.SelectOption(
-                    label=cat["name"][:100],
-                    description=(cat.get("description") or "Abrir atendimento")[:100],
-                    value=str(cat["id"]),
-                    emoji=parsed_emoji,
+        if categories:
+            for cat in categories[:25]:
+                parsed_emoji = parse_emoji_arg(cat.get("emoji"))
+                options.append(
+                    discord.SelectOption(
+                        label=cat["name"][:100],
+                        description=(cat.get("description") or "Abrir atendimento")[:100],
+                        value=str(cat["id"]),
+                        emoji=parsed_emoji,
+                    )
                 )
-            )
 
         if not options:
             options.append(
                 discord.SelectOption(
                     label="Suporte",
-                    description="Nenhuma categoria cadastrada ainda",
+                    description="Abrir atendimento com a equipe",
                     value="default_support",
                     emoji="🎫",
                 )
@@ -253,15 +273,22 @@ class TicketCategorySelect(ui.Select):
 
 
 class TicketPanelLayoutView(ui.LayoutView):
-    def __init__(self, db: Database, guild_id: int):
+    def __init__(self, db: Database, guild_id: int | None = None):
         super().__init__(timeout=None)
-        cfg = db.ensure_guild(guild_id)
-        categories = db.get_categories(guild_id, only_enabled=True)
+        cfg = db.ensure_guild(guild_id) if guild_id is not None else {}
+        categories = db.get_categories(guild_id, only_enabled=True) if guild_id is not None else []
 
         container = ui.Container(accent_color=parse_color(cfg.get("accent_color")))
         container.add_item(ui.TextDisplay(f"## {cfg.get('panel_title', 'EAGLE ATENDIMENTO')}"))
         container.add_item(ui.Separator())
-        container.add_item(ui.TextDisplay(cfg.get("panel_description", "")))
+        container.add_item(
+            ui.TextDisplay(
+                cfg.get(
+                    "panel_description",
+                    "Precisa de ajuda? Abra um ticket e nossa equipe estará pronta para atender você!",
+                )
+            )
+        )
 
         banner_url = cfg.get("banner_url")
         if banner_url:
@@ -419,7 +446,9 @@ class StatsLayoutView(ui.LayoutView):
         self.add_item(container)
 
     async def on_back(self, interaction: discord.Interaction) -> None:
-        view = ControlCenterView(self.db, self.guild)
+        if not interaction.guild:
+            return
+        view = ControlCenterView(self.db, interaction.guild)
         await interaction.response.edit_message(view=view)
 
 
@@ -492,34 +521,43 @@ class ControlCenterView(ui.LayoutView):
         self.add_item(container)
 
     async def on_appearance(self, interaction: discord.Interaction) -> None:
-        cfg = self.db.ensure_guild(self.guild.id)
-        await interaction.response.send_modal(AppearanceModal(self.db, self.guild.id, cfg))
+        if not interaction.guild:
+            return
+        cfg = self.db.ensure_guild(interaction.guild.id)
+        await interaction.response.send_modal(AppearanceModal(self.db, interaction.guild.id, cfg))
 
     async def on_add_cat(self, interaction: discord.Interaction) -> None:
-        await interaction.response.send_modal(AddCategoryModal(self.db, self.guild.id))
+        if not interaction.guild:
+            return
+        await interaction.response.send_modal(AddCategoryModal(self.db, interaction.guild.id))
 
     async def on_fee(self, interaction: discord.Interaction) -> None:
-        cfg = self.db.ensure_guild(self.guild.id)
+        if not interaction.guild:
+            return
+        cfg = self.db.ensure_guild(interaction.guild.id)
         await interaction.response.send_modal(
-            FeeModal(self.db, self.guild.id, float(cfg.get("fixed_fee", 0.0)))
+            FeeModal(self.db, interaction.guild.id, float(cfg.get("fixed_fee", 0.0)))
         )
 
     async def on_stats(self, interaction: discord.Interaction) -> None:
-        view = StatsLayoutView(self.db, self.guild)
+        if not interaction.guild:
+            return
+        view = StatsLayoutView(self.db, interaction.guild)
         await interaction.response.edit_message(view=view)
 
     async def on_send(self, interaction: discord.Interaction) -> None:
-        if not isinstance(interaction.channel, discord.TextChannel):
+        if not interaction.guild or not isinstance(interaction.channel, discord.TextChannel):
             await interaction.response.send_message(
                 "Use este botão dentro de um canal de texto.",
                 ephemeral=True,
             )
             return
-        panel_view = TicketPanelLayoutView(self.db, self.guild.id)
+        panel_view = TicketPanelLayoutView(self.db, interaction.guild.id)
         await interaction.channel.send(view=panel_view)
         await interaction.response.send_message("Painel enviado neste canal.", ephemeral=True)
 
 
+# --- Cliente Discord ---
 class EagleTicketBot(discord.Client):
     def __init__(self):
         intents = discord.Intents.default()
@@ -529,6 +567,9 @@ class EagleTicketBot(discord.Client):
         self.db = Database()
 
     async def setup_hook(self) -> None:
+        self.add_view(TicketPanelLayoutView(self.db))
+        self.add_view(TicketInsideView(self.db))
+
         @self.tree.command(name="painel", description="Abre a Central de Controle de Tickets")
         @app_commands.default_permissions(administrator=True)
         async def painel_cmd(interaction: discord.Interaction) -> None:
@@ -548,6 +589,10 @@ def main() -> None:
     token = os.getenv("DISCORD_TOKEN")
     if not token:
         raise RuntimeError("Defina a variável de ambiente DISCORD_TOKEN antes de iniciar o bot.")
+
+    flask_thread = threading.Thread(target=run_flask, daemon=True)
+    flask_thread.start()
+
     bot = EagleTicketBot()
     bot.run(token)
 
