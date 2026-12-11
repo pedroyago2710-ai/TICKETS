@@ -13,7 +13,6 @@ def init_db():
     conn = sqlite3.connect(DB_NAME)
     cursor = conn.cursor()
 
-    # Configurações gerais e visuais do servidor
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS config (
             guild_id INTEGER PRIMARY KEY,
@@ -22,9 +21,9 @@ def init_db():
             log_channel_id INTEGER,
             finance_log_id INTEGER,
             default_category_id INTEGER,
-            painel_titulo TEXT DEFAULT '📩 Central de Atendimento',
-            painel_desc TEXT DEFAULT 'Selecione abaixo a categoria desejada para abrir um ticket privado.',
-            painel_cor TEXT DEFAULT '#2b2d31',
+            painel_titulo TEXT DEFAULT '🎫 Central de Suporte',
+            painel_desc TEXT DEFAULT 'Precisa de ajuda? Selecione uma opção abaixo para abrir um ticket.',
+            painel_cor TEXT DEFAULT '#1E6BFF',
             painel_banner TEXT DEFAULT '',
             painel_thumb TEXT DEFAULT '',
             comissao_staff REAL DEFAULT 0.0
@@ -37,15 +36,14 @@ def init_db():
         "log_channel_id": "INTEGER",
         "finance_log_id": "INTEGER",
         "default_category_id": "INTEGER",
-        "painel_titulo": "TEXT DEFAULT '📩 Central de Atendimento'",
-        "painel_desc": "TEXT DEFAULT 'Selecione abaixo a categoria desejada para abrir um ticket privado.'",
-        "painel_cor": "TEXT DEFAULT '#2b2d31'",
+        "painel_titulo": "TEXT DEFAULT '🎫 Central de Suporte'",
+        "painel_desc": "TEXT DEFAULT 'Precisa de ajuda? Selecione uma opção abaixo para abrir um ticket.'",
+        "painel_cor": "TEXT DEFAULT '#1E6BFF'",
         "painel_banner": "TEXT DEFAULT ''",
         "painel_thumb": "TEXT DEFAULT ''",
         "comissao_staff": "REAL DEFAULT 0.0",
     })
 
-    # Categorias personalizadas do menu dropdown
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS categorias (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -54,11 +52,21 @@ def init_db():
             descricao TEXT,
             emoji TEXT,
             discord_cat_id INTEGER,
-            cargo_especifico_id INTEGER
+            cargo_especifico_id INTEGER,
+            topico_channel_id INTEGER
         )
     """)
 
-    # Tickets ativos
+    _garantir_colunas(cursor, "categorias", {
+        "guild_id": "INTEGER",
+        "nome": "TEXT",
+        "descricao": "TEXT",
+        "emoji": "TEXT",
+        "discord_cat_id": "INTEGER",
+        "cargo_especifico_id": "INTEGER",
+        "topico_channel_id": "INTEGER",
+    })
+
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS tickets (
             channel_id INTEGER PRIMARY KEY,
@@ -78,7 +86,6 @@ def init_db():
         "status": "TEXT",
     })
 
-    # Registro financeiro
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS financeiro (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -102,7 +109,6 @@ def init_db():
         "data": "TIMESTAMP DEFAULT CURRENT_TIMESTAMP",
     })
 
-    # Se existia a coluna antiga 'lucro_liquido', copia os valores para 'lucro_casa'
     cursor.execute("PRAGMA table_info(financeiro)")
     colunas_fin = {row[1] for row in cursor.fetchall()}
     if "lucro_liquido" in colunas_fin:
@@ -141,13 +147,25 @@ def update_config(guild_id, **kwargs):
     conn.commit()
     conn.close()
 
-def add_categoria(guild_id, nome, descricao, emoji, discord_cat_id=None, cargo_id=None):
+def add_categoria(guild_id, nome, descricao, emoji, discord_cat_id=None, cargo_id=None, topico_channel_id=None):
     conn = sqlite3.connect(DB_NAME)
     cursor = conn.cursor()
     cursor.execute("""
-        INSERT INTO categorias (guild_id, nome, descricao, emoji, discord_cat_id, cargo_especifico_id)
-        VALUES (?, ?, ?, ?, ?, ?)
-    """, (guild_id, nome, descricao, emoji, discord_cat_id, cargo_id))
+        INSERT INTO categorias (guild_id, nome, descricao, emoji, discord_cat_id, cargo_especifico_id, topico_channel_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+    """, (guild_id, nome, descricao, emoji, discord_cat_id, cargo_id, topico_channel_id))
+    new_id = cursor.lastrowid
+    conn.commit()
+    conn.close()
+    return new_id
+
+def update_categoria_topico(guild_id, cat_id, topico_channel_id):
+    conn = sqlite3.connect(DB_NAME)
+    cursor = conn.cursor()
+    cursor.execute(
+        "UPDATE categorias SET topico_channel_id = ? WHERE guild_id = ? AND id = ?",
+        (topico_channel_id, guild_id, cat_id)
+    )
     conn.commit()
     conn.close()
 
