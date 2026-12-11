@@ -2,6 +2,13 @@ import sqlite3
 
 DB_NAME = "sistema_tickets.db"
 
+def _garantir_colunas(cursor, tabela: str, colunas_esperadas: dict):
+    cursor.execute(f"PRAGMA table_info({tabela})")
+    colunas_atuais = {row[1] for row in cursor.fetchall()}
+    for col_nome, col_tipo in colunas_esperadas.items():
+        if col_nome not in colunas_atuais:
+            cursor.execute(f"ALTER TABLE {tabela} ADD COLUMN {col_nome} {col_tipo}")
+
 def init_db():
     conn = sqlite3.connect(DB_NAME)
     cursor = conn.cursor()
@@ -24,8 +31,7 @@ def init_db():
         )
     """)
 
-    # Garante que colunas adicionadas em atualizações existam mesmo em bancos antigos
-    colunas_esperadas = {
+    _garantir_colunas(cursor, "config", {
         "staff_role_id": "INTEGER",
         "admin_role_id": "INTEGER",
         "log_channel_id": "INTEGER",
@@ -37,14 +43,7 @@ def init_db():
         "painel_banner": "TEXT DEFAULT ''",
         "painel_thumb": "TEXT DEFAULT ''",
         "comissao_staff": "REAL DEFAULT 0.0",
-    }
-
-    cursor.execute("PRAGMA table_info(config)")
-    colunas_atuais = {row[1] for row in cursor.fetchall()}
-
-    for col_nome, col_tipo in colunas_esperadas.items():
-        if col_nome not in colunas_atuais:
-            cursor.execute(f"ALTER TABLE config ADD COLUMN {col_nome} {col_tipo}")
+    })
 
     # Categorias personalizadas do menu dropdown
     cursor.execute("""
@@ -71,6 +70,14 @@ def init_db():
         )
     """)
 
+    _garantir_colunas(cursor, "tickets", {
+        "guild_id": "INTEGER",
+        "user_id": "INTEGER",
+        "staff_id": "INTEGER",
+        "categoria": "TEXT",
+        "status": "TEXT",
+    })
+
     # Registro financeiro
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS financeiro (
@@ -79,11 +86,31 @@ def init_db():
             staff_id INTEGER,
             ticket_channel INTEGER,
             valor_bruto REAL,
-            lucro_casa REAL,
-            comissao_atendente REAL,
+            lucro_casa REAL DEFAULT 0.0,
+            comissao_atendente REAL DEFAULT 0.0,
             data TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
     """)
+
+    _garantir_colunas(cursor, "financeiro", {
+        "guild_id": "INTEGER",
+        "staff_id": "INTEGER",
+        "ticket_channel": "INTEGER",
+        "valor_bruto": "REAL DEFAULT 0.0",
+        "lucro_casa": "REAL DEFAULT 0.0",
+        "comissao_atendente": "REAL DEFAULT 0.0",
+        "data": "TIMESTAMP DEFAULT CURRENT_TIMESTAMP",
+    })
+
+    # Se existia a coluna antiga 'lucro_liquido', copia os valores para 'lucro_casa'
+    cursor.execute("PRAGMA table_info(financeiro)")
+    colunas_fin = {row[1] for row in cursor.fetchall()}
+    if "lucro_liquido" in colunas_fin:
+        cursor.execute("""
+            UPDATE financeiro
+            SET lucro_casa = COALESCE(lucro_casa, lucro_liquido, 0.0)
+            WHERE lucro_casa IS NULL OR lucro_casa = 0.0
+        """)
 
     conn.commit()
     conn.close()
