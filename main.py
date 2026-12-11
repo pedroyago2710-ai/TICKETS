@@ -12,7 +12,7 @@ web_app = Flask(__name__)
 
 @web_app.route("/")
 def home() -> tuple[str, int]:
-    return "Eagle Ticket Bot V2 online!", 200
+    return "Eagle Ticket Bot online!", 200
 
 
 def run_flask() -> None:
@@ -44,6 +44,57 @@ def parse_emoji_arg(emoji_str: str | None) -> str | discord.PartialEmoji | None:
         if len(parts) == 2 and parts[1].isdigit():
             return discord.PartialEmoji(name=parts[0], id=int(parts[1]), animated=animated)
     return raw
+
+
+def build_stats_embed(db: Database, guild: discord.Guild) -> discord.Embed:
+    cfg = db.ensure_guild(guild.id)
+    stats = db.get_stats(guild.id)
+
+    return discord.Embed(
+        title="🔍 Stats Tickets",
+        color=parse_color(cfg.get("accent_color")),
+        description=(
+            f"👥 **Total:** `{stats['total']}`\n"
+            f"📂 **Abertos:** `{stats['abertos']}`\n"
+            f"🔒 **Fechados:** `{stats['fechados']}`\n"
+            f"📦 **Arquivados:** `{stats['arquivados']}`\n"
+            f"⭐ **Avaliação média:** `{stats['avaliacao_media']}`\n"
+            f"💰 **Lucro da Org:** `R$ {stats['lucro_org']:.2f}`"
+        ),
+    )
+
+
+def build_control_embed(db: Database, guild: discord.Guild) -> discord.Embed:
+    cfg = db.ensure_guild(guild.id)
+    categories = db.get_categories(guild.id, only_enabled=True)
+    total_cats = len(db.get_categories(guild.id, only_enabled=False))
+
+    return discord.Embed(
+        title="🎛️ Central de Controle: Painel de Tickets",
+        color=parse_color(cfg.get("accent_color")),
+        description=(
+            "**Estado do Ambiente:**\n"
+            f"• **Painel:** `{cfg.get('panel_title', 'EAGLE ATENDIMENTO')}`\n"
+            f"• **Categorias Habilitadas:** `{len(categories)}/{total_cats}` ativas\n"
+            f"• **Taxa Fixa da Org:** `R$ {float(cfg.get('fixed_fee', 0.0)):.2f}`"
+        ),
+    )
+
+
+def build_ticket_panel_embed(db: Database, guild_id: int | None = None) -> discord.Embed:
+    cfg = db.ensure_guild(guild_id) if guild_id is not None else {}
+    embed = discord.Embed(
+        title=cfg.get("panel_title", "EAGLE ATENDIMENTO"),
+        color=parse_color(cfg.get("accent_color")),
+        description=cfg.get(
+            "panel_description",
+            "Precisa de ajuda? Abra um ticket e nossa equipe estará pronta para atender você!",
+        ),
+    )
+    banner_url = cfg.get("banner_url")
+    if banner_url:
+        embed.set_image(url=banner_url)
+    return embed
 
 
 # --- Modais ---
@@ -94,8 +145,11 @@ class AppearanceModal(ui.Modal, title="Configurar Aparência do Painel"):
             banner_url=banner_clean,
             panel_description=self.panel_description.value.strip(),
         )
-        view = ControlCenterView(self.db, interaction.guild)
-        await interaction.response.edit_message(view=view)
+        embed = build_control_embed(self.db, interaction.guild)
+        await interaction.response.edit_message(
+            embed=embed,
+            view=ControlCenterView(self.db, interaction.guild),
+        )
 
 
 class FeeModal(ui.Modal, title="Taxa Fixa da Organização"):
@@ -126,8 +180,11 @@ class FeeModal(ui.Modal, title="Taxa Fixa da Organização"):
             return
 
         self.db.update_guild_config(self.guild_id, fixed_fee=value)
-        view = ControlCenterView(self.db, interaction.guild)
-        await interaction.response.edit_message(view=view)
+        embed = build_control_embed(self.db, interaction.guild)
+        await interaction.response.edit_message(
+            embed=embed,
+            view=ControlCenterView(self.db, interaction.guild),
+        )
 
 
 class AddCategoryModal(ui.Modal, title="Adicionar Categoria de Ticket"):
@@ -164,11 +221,14 @@ class AddCategoryModal(ui.Modal, title="Adicionar Categoria de Ticket"):
             description=self.cat_desc.value,
             emoji=self.cat_emoji.value or "🎫",
         )
-        view = ControlCenterView(self.db, interaction.guild)
-        await interaction.response.edit_message(view=view)
+        embed = build_control_embed(self.db, interaction.guild)
+        await interaction.response.edit_message(
+            embed=embed,
+            view=ControlCenterView(self.db, interaction.guild),
+        )
 
 
-# --- Componentes V2 ---
+# --- Views Persistentes ---
 class TicketCategorySelect(ui.Select):
     def __init__(self, db: Database, guild_id: int | None, categories: list[dict] | None = None):
         self.db = db
@@ -261,10 +321,19 @@ class TicketCategorySelect(ui.Select):
             category_name=category_label,
         )
 
-        ticket_view = TicketInsideView(self.db, accent_color=parse_color(cfg.get("accent_color")))
+        inside_embed = discord.Embed(
+            title="🎫 Atendimento Iniciado",
+            color=parse_color(cfg.get("accent_color")),
+            description=(
+                f"**Categoria:** `{category_label}`\n"
+                "Descreva o motivo do atendimento com clareza.\n"
+                "Nossa equipe irá assumir o ticket em breve."
+            ),
+        )
         await channel.send(
             content=f"{interaction.user.mention}" + (f" {staff_role.mention}" if staff_role else ""),
-            view=ticket_view,
+            embed=inside_embed,
+            view=TicketInsideView(self.db),
         )
         await interaction.response.send_message(
             f"Ticket criado em {channel.mention}.",
@@ -272,32 +341,11 @@ class TicketCategorySelect(ui.Select):
         )
 
 
-class TicketPanelLayoutView(ui.LayoutView):
+class TicketPanelView(ui.View):
     def __init__(self, db: Database, guild_id: int | None = None):
         super().__init__(timeout=None)
-        cfg = db.ensure_guild(guild_id) if guild_id is not None else {}
         categories = db.get_categories(guild_id, only_enabled=True) if guild_id is not None else []
-
-        container = ui.Container(accent_color=parse_color(cfg.get("accent_color")))
-        container.add_item(ui.TextDisplay(f"## {cfg.get('panel_title', 'EAGLE ATENDIMENTO')}"))
-        container.add_item(ui.Separator())
-        container.add_item(
-            ui.TextDisplay(
-                cfg.get(
-                    "panel_description",
-                    "Precisa de ajuda? Abra um ticket e nossa equipe estará pronta para atender você!",
-                )
-            )
-        )
-
-        banner_url = cfg.get("banner_url")
-        if banner_url:
-            container.add_item(ui.Separator())
-            container.add_item(ui.MediaGallery(ui.MediaGalleryItem(media=banner_url)))
-
-        container.add_item(ui.Separator())
-        container.add_item(ui.ActionRow(TicketCategorySelect(db, guild_id, categories)))
-        self.add_item(container)
+        self.add_item(TicketCategorySelect(db, guild_id, categories))
 
 
 class StaffActionsSelect(ui.Select):
@@ -345,43 +393,19 @@ class StaffActionsSelect(ui.Select):
         )
 
 
-class TicketInsideView(ui.LayoutView):
-    def __init__(self, db: Database, accent_color: discord.Color | None = None):
+class TicketInsideView(ui.View):
+    def __init__(self, db: Database):
         super().__init__(timeout=None)
         self.db = db
+        self.add_item(StaffActionsSelect(db))
 
-        container = ui.Container(accent_color=accent_color or discord.Color.from_str("#1E6BFF"))
-        container.add_item(ui.TextDisplay("### 🎫 Atendimento Iniciado"))
-        container.add_item(ui.Separator())
-        container.add_item(
-            ui.TextDisplay(
-                "Descreva o motivo do atendimento com clareza.\n"
-                "Nossa equipe irá assumir o ticket em breve."
-            )
-        )
-        container.add_item(ui.Separator())
-
-        btn_claim = ui.Button(
-            label="Assumir",
-            style=discord.ButtonStyle.success,
-            emoji="🙋",
-            custom_id="eagle_ticket_claim",
-        )
-        btn_claim.callback = self.on_claim
-
-        btn_close = ui.Button(
-            label="Fechar",
-            style=discord.ButtonStyle.danger,
-            emoji="🔒",
-            custom_id="eagle_ticket_close",
-        )
-        btn_close.callback = self.on_close
-
-        container.add_item(ui.ActionRow(btn_claim, btn_close))
-        container.add_item(ui.ActionRow(StaffActionsSelect(db)))
-        self.add_item(container)
-
-    async def on_claim(self, interaction: discord.Interaction) -> None:
+    @ui.button(
+        label="Assumir",
+        style=discord.ButtonStyle.success,
+        emoji="🙋",
+        custom_id="eagle_ticket_claim",
+    )
+    async def on_claim(self, interaction: discord.Interaction, button: ui.Button) -> None:
         if not interaction.channel:
             return
         self.db.claim_ticket(interaction.channel.id, interaction.user.id)
@@ -389,7 +413,13 @@ class TicketInsideView(ui.LayoutView):
             f"Ticket assumido por {interaction.user.mention}.",
         )
 
-    async def on_close(self, interaction: discord.Interaction) -> None:
+    @ui.button(
+        label="Fechar",
+        style=discord.ButtonStyle.danger,
+        emoji="🔒",
+        custom_id="eagle_ticket_close",
+    )
+    async def on_close(self, interaction: discord.Interaction, button: ui.Button) -> None:
         if not interaction.guild or not isinstance(interaction.channel, discord.TextChannel):
             return
         cfg = self.db.ensure_guild(interaction.guild.id)
@@ -411,127 +441,67 @@ class TicketInsideView(ui.LayoutView):
         await interaction.channel.delete(reason=f"Ticket encerrado por {interaction.user}")
 
 
-class StatsLayoutView(ui.LayoutView):
+class StatsView(ui.View):
     def __init__(self, db: Database, guild: discord.Guild):
         super().__init__(timeout=None)
         self.db = db
         self.guild = guild
 
-        cfg = db.ensure_guild(guild.id)
-        stats = db.get_stats(guild.id)
-
-        container = ui.Container(accent_color=parse_color(cfg.get("accent_color")))
-        container.add_item(ui.TextDisplay("## 🔍 Stats Tickets"))
-        container.add_item(ui.Separator())
-        container.add_item(
-            ui.TextDisplay(
-                f"👥 **Total:** `{stats['total']}`\n"
-                f"📂 **Abertos:** `{stats['abertos']}`\n"
-                f"🔒 **Fechados:** `{stats['fechados']}`\n"
-                f"📦 **Arquivados:** `{stats['arquivados']}`\n"
-                f"⭐ **Avaliação média:** `{stats['avaliacao_media']}`\n"
-                f"💰 **Lucro da Org:** `R$ {stats['lucro_org']:.2f}`"
-            )
-        )
-        container.add_item(ui.Separator())
-
-        btn_back = ui.Button(
-            label="Voltar",
-            style=discord.ButtonStyle.secondary,
-            emoji="⬅️",
-            custom_id="eagle_stats_back",
-        )
-        btn_back.callback = self.on_back
-        container.add_item(ui.ActionRow(btn_back))
-        self.add_item(container)
-
-    async def on_back(self, interaction: discord.Interaction) -> None:
+    @ui.button(
+        label="Voltar",
+        style=discord.ButtonStyle.secondary,
+        emoji="⬅️",
+        custom_id="eagle_stats_back",
+    )
+    async def on_back(self, interaction: discord.Interaction, button: ui.Button) -> None:
         if not interaction.guild:
             return
-        view = ControlCenterView(self.db, interaction.guild)
-        await interaction.response.edit_message(view=view)
+        embed = build_control_embed(self.db, interaction.guild)
+        await interaction.response.edit_message(
+            embed=embed,
+            view=ControlCenterView(self.db, interaction.guild),
+        )
 
 
-class ControlCenterView(ui.LayoutView):
+class ControlCenterView(ui.View):
     def __init__(self, db: Database, guild: discord.Guild):
         super().__init__(timeout=None)
         self.db = db
         self.guild = guild
 
-        cfg = db.ensure_guild(guild.id)
-        categories = db.get_categories(guild.id, only_enabled=True)
-        total_cats = len(db.get_categories(guild.id, only_enabled=False))
-
-        container = ui.Container(accent_color=parse_color(cfg.get("accent_color")))
-        container.add_item(ui.TextDisplay("## 🎛️ Central de Controle: Painel de Tickets"))
-        container.add_item(ui.Separator())
-        container.add_item(
-            ui.TextDisplay(
-                "**Estado do Ambiente:**\n"
-                f"• **Painel:** `{cfg.get('panel_title', 'EAGLE ATENDIMENTO')}`\n"
-                f"• **Categorias Habilitadas:** `{len(categories)}/{total_cats}` ativas\n"
-                f"• **Taxa Fixa da Org:** `R$ {float(cfg.get('fixed_fee', 0.0)):.2f}`"
-            )
-        )
-        container.add_item(ui.Separator())
-
-        btn_appearance = ui.Button(
-            label="Aparência",
-            style=discord.ButtonStyle.primary,
-            emoji="🎨",
-            custom_id="eagle_cc_appearance",
-        )
-        btn_appearance.callback = self.on_appearance
-
-        btn_add_cat = ui.Button(
-            label="Add Categoria",
-            style=discord.ButtonStyle.primary,
-            emoji="📁",
-            custom_id="eagle_cc_add_cat",
-        )
-        btn_add_cat.callback = self.on_add_cat
-
-        btn_fee = ui.Button(
-            label="Taxa Fixa",
-            style=discord.ButtonStyle.secondary,
-            emoji="💰",
-            custom_id="eagle_cc_fee",
-        )
-        btn_fee.callback = self.on_fee
-
-        container.add_item(ui.ActionRow(btn_appearance, btn_add_cat, btn_fee))
-
-        btn_stats = ui.Button(
-            label="Estatísticas",
-            style=discord.ButtonStyle.secondary,
-            emoji="📊",
-            custom_id="eagle_cc_stats",
-        )
-        btn_stats.callback = self.on_stats
-
-        btn_send = ui.Button(
-            label="Enviar Painel",
-            style=discord.ButtonStyle.success,
-            emoji="🚀",
-            custom_id="eagle_cc_send",
-        )
-        btn_send.callback = self.on_send
-
-        container.add_item(ui.ActionRow(btn_stats, btn_send))
-        self.add_item(container)
-
-    async def on_appearance(self, interaction: discord.Interaction) -> None:
+    @ui.button(
+        label="Aparência",
+        style=discord.ButtonStyle.primary,
+        emoji="🎨",
+        custom_id="eagle_cc_appearance",
+        row=0,
+    )
+    async def on_appearance(self, interaction: discord.Interaction, button: ui.Button) -> None:
         if not interaction.guild:
             return
         cfg = self.db.ensure_guild(interaction.guild.id)
         await interaction.response.send_modal(AppearanceModal(self.db, interaction.guild.id, cfg))
 
-    async def on_add_cat(self, interaction: discord.Interaction) -> None:
+    @ui.button(
+        label="Add Categoria",
+        style=discord.ButtonStyle.primary,
+        emoji="📁",
+        custom_id="eagle_cc_add_cat",
+        row=0,
+    )
+    async def on_add_cat(self, interaction: discord.Interaction, button: ui.Button) -> None:
         if not interaction.guild:
             return
         await interaction.response.send_modal(AddCategoryModal(self.db, interaction.guild.id))
 
-    async def on_fee(self, interaction: discord.Interaction) -> None:
+    @ui.button(
+        label="Taxa Fixa",
+        style=discord.ButtonStyle.secondary,
+        emoji="💰",
+        custom_id="eagle_cc_fee",
+        row=0,
+    )
+    async def on_fee(self, interaction: discord.Interaction, button: ui.Button) -> None:
         if not interaction.guild:
             return
         cfg = self.db.ensure_guild(interaction.guild.id)
@@ -539,21 +509,41 @@ class ControlCenterView(ui.LayoutView):
             FeeModal(self.db, interaction.guild.id, float(cfg.get("fixed_fee", 0.0)))
         )
 
-    async def on_stats(self, interaction: discord.Interaction) -> None:
+    @ui.button(
+        label="Estatísticas",
+        style=discord.ButtonStyle.secondary,
+        emoji="📊",
+        custom_id="eagle_cc_stats",
+        row=1,
+    )
+    async def on_stats(self, interaction: discord.Interaction, button: ui.Button) -> None:
         if not interaction.guild:
             return
-        view = StatsLayoutView(self.db, interaction.guild)
-        await interaction.response.edit_message(view=view)
+        embed = build_stats_embed(self.db, interaction.guild)
+        await interaction.response.edit_message(
+            embed=embed,
+            view=StatsView(self.db, interaction.guild),
+        )
 
-    async def on_send(self, interaction: discord.Interaction) -> None:
+    @ui.button(
+        label="Enviar Painel",
+        style=discord.ButtonStyle.success,
+        emoji="🚀",
+        custom_id="eagle_cc_send",
+        row=1,
+    )
+    async def on_send(self, interaction: discord.Interaction, button: ui.Button) -> None:
         if not interaction.guild or not isinstance(interaction.channel, discord.TextChannel):
             await interaction.response.send_message(
                 "Use este botão dentro de um canal de texto.",
                 ephemeral=True,
             )
             return
-        panel_view = TicketPanelLayoutView(self.db, interaction.guild.id)
-        await interaction.channel.send(view=panel_view)
+        panel_embed = build_ticket_panel_embed(self.db, interaction.guild.id)
+        await interaction.channel.send(
+            embed=panel_embed,
+            view=TicketPanelView(self.db, interaction.guild.id),
+        )
         await interaction.response.send_message("Painel enviado neste canal.", ephemeral=True)
 
 
@@ -567,7 +557,7 @@ class EagleTicketBot(discord.Client):
         self.db = Database()
 
     async def setup_hook(self) -> None:
-        self.add_view(TicketPanelLayoutView(self.db))
+        self.add_view(TicketPanelView(self.db))
         self.add_view(TicketInsideView(self.db))
 
         @self.tree.command(name="painel", description="Abre a Central de Controle de Tickets")
@@ -579,8 +569,12 @@ class EagleTicketBot(discord.Client):
                     ephemeral=True,
                 )
                 return
-            view = ControlCenterView(self.db, interaction.guild)
-            await interaction.response.send_message(view=view, ephemeral=True)
+            embed = build_control_embed(self.db, interaction.guild)
+            await interaction.response.send_message(
+                embed=embed,
+                view=ControlCenterView(self.db, interaction.guild),
+                ephemeral=True,
+            )
 
         await self.tree.sync()
 
