@@ -88,7 +88,6 @@ def montar_embed_ticket_aberto(guild: discord.Guild, cfg: dict, cliente: discord
     num_curto = abs(channel_id) % 1000
     num_resumo = formatar_numero_ticket(channel_id)
     cor = parse_cor(cfg.get("painel_cor") or "#1E6BFF")
-    staff_txt = f"<@{staff_id}>" if staff_id else "Aguardando atendimento"
 
     descricao = (
         f"Olá {cliente.mention}! Descreva seu problema detalhadamente.\n"
@@ -98,8 +97,7 @@ def montar_embed_ticket_aberto(guild: discord.Guild, cfg: dict, cliente: discord
         f"**Resumo do ticket**\n"
         f"Número: `{num_resumo}`\n"
         f"Categoria: `{categoria_nome.lower()}`\n"
-        f"Cliente: {cliente.mention}\n"
-        f"Atendente: {staff_txt}"
+        f"Cliente: {cliente.mention}"
     )
 
     embed = discord.Embed(
@@ -596,7 +594,7 @@ class CriarPainelInicialView(discord.ui.View):
         cfg = database.get_config(interaction.guild.id)
         await interaction.response.edit_message(embed=montar_embed_central(interaction.guild, cfg), view=CentralControleView(interaction.guild.id))
 
-# --- CONTROLES DENTRO DO TICKET (IGUAL AOS PRINTS) ---
+# --- CONTROLES DENTRO DO TICKET ---
 async def gerar_arquivo_transcript(channel: discord.TextChannel) -> discord.File:
     mensagens = []
     async for msg in channel.history(limit=500, oldest_first=True):
@@ -745,7 +743,11 @@ class ControlesTicketView(discord.ui.View):
         categoria_nome = t_data[1] if (t_data and t_data[1]) else "suporte"
         cliente = interaction.guild.get_member(cliente_id) or interaction.user
 
-        await interaction.channel.edit(topic=f"Atendido por: {interaction.user.name} ({interaction.user.id})")
+        try:
+            await interaction.channel.edit(topic=f"Atendido por: {interaction.user.name} ({interaction.user.id})")
+        except discord.Forbidden:
+            pass
+
         novo_embed = montar_embed_ticket_aberto(
             interaction.guild, cfg, cliente, categoria_nome, interaction.channel.id, interaction.user.id
         )
