@@ -92,6 +92,7 @@ def montar_embed_ticket_aberto(guild: discord.Guild, cfg: dict, cliente: discord
 
     linha_atendente = f"\nAtendente: <@{staff_id}>" if staff_id else ""
     descricao = (
+        f"# 🎫 Ticket #{num_curto}\n"
         f"Olá {cliente.mention}! Descreva seu problema detalhadamente.\n"
         f"E depois aguarde um dos membros da equipe de suporte lhe atender!\n\n"
         f"Abriu o ticket em um horário de pico ou madrugada? Pode ser que demore um pouco mais para você ser atendido!\n\n"
@@ -103,7 +104,6 @@ def montar_embed_ticket_aberto(guild: discord.Guild, cfg: dict, cliente: discord
     )
 
     embed = discord.Embed(
-        title=f"🎫 Ticket #{num_curto}",
         description=descricao,
         color=cor
     )
@@ -578,7 +578,7 @@ class TiposTicketView(discord.ui.View):
             alvo_id = self.tipo_selecionado_id or cats[0]["id"]
             database.update_categoria_topico(self.guild_id, alvo_id, None)
             bot.add_view(PainelClienteView(self.guild_id))
-        cfg = database.get_config(self.guild.id)
+        cfg = database.get_config(interaction.guild.id)
         await interaction.response.edit_message(
             embed=montar_embed_tipos(interaction.guild, cfg),
             view=TiposTicketView(self.guild_id, tipo_selecionado_id=self.tipo_selecionado_id)
